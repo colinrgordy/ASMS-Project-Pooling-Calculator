@@ -345,8 +345,7 @@ with tab1:
             type=["csv", "xlsx", "xls"], 
             help="Provide the manifest file containing real-world freezer locations to generate the initial 1536 to 384 pool picklist file."
         )
-
-    def process_sdf(file_path):
+     def process_sdf(file_path):
         supplier = Chem.SDMolSupplier(file_path)
         data = []
         omissions = []
@@ -364,11 +363,10 @@ with tab1:
                 continue
             
             sample_id = None
-             for prop_name in ['NCGC_ID', 'NCGC', '_Name', 'SAMPLE_ID', 'Name', 'ID', 'sample_id', 'id']:
-                 if mol.HasProp(prop_name):
-                     sample_id = mol.GetProp(prop_name)
-                     break
-    
+            for prop_name in ['NCGC_ID', 'NCGC', '_Name', 'SAMPLE_ID', 'Name', 'ID', 'sample_id', 'id']:
+                if mol.HasProp(prop_name):
+                    sample_id = mol.GetProp(prop_name)
+                    break
             
             if not sample_id: 
                 sample_id = f"UNKNOWN_ID_REC_{idx + 1}"
@@ -433,6 +431,7 @@ with tab1:
                 continue
                 
         return pd.DataFrame(data), pd.DataFrame(omissions)
+
 
     def assign_wells_advanced(df, target_size, prefix, vol_comp, target_source_vol_ul, lib_stock_uM, assay_vol, assay_conc):
         pooled_records = []
