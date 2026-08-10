@@ -364,10 +364,11 @@ with tab1:
                 continue
             
             sample_id = None
-            for prop_name in ['SAMPLE_ID', 'Name', 'ID', 'sample_id', 'id']:
-                if mol.HasProp(prop_name):
-                    sample_id = mol.GetProp(prop_name)
-                    break
+             for prop_name in ['NCGC_ID', 'NCGC', '_Name', 'SAMPLE_ID', 'Name', 'ID', 'sample_id', 'id']:
+                 if mol.HasProp(prop_name):
+                     sample_id = mol.GetProp(prop_name)
+                     break
+    
             
             if not sample_id: 
                 sample_id = f"UNKNOWN_ID_REC_{idx + 1}"
