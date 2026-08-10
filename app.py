@@ -9,9 +9,9 @@ import math
 import json
 import re
 
-st.set_page_config(page_title="ASMS Compound Suite", page_icon="⚜", layout="wide")
+st.set_page_config(page_title="ASMS Pooling Panels", page_icon="⚜", layout="wide")
 
-st.title("NCATS ASMS Compound Pooling & Quality Control Suite")
+st.title("ASMS Project Compound Pooling Panels")
 
 # Top Navigation Tabs
 tab1, tab2, tab3, tab4 = st.tabs([
@@ -332,7 +332,7 @@ with tab1:
     )
 
     st.markdown("### Upload Core Campaign Assets")
-    st.info("💡 **Have a 2D visual map or volume survey?** Use Tabs 2 or 3 above to unpivot or pre-filter depleted wells first!")
+    st.info("**Have a 2D visual map or volume survey?** Use Tabs 2 or 3 above to unpivot or pre-filter depleted wells first!")
 
     up_col1, up_col2 = st.columns(2)
 
