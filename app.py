@@ -313,7 +313,6 @@ def generate_dual_interactive_html(df, target_pool_max):
 </html>
 """
     return html_template.replace("{js_data_payload}", full_payload)
-
 # ==========================================
 # TAB 1: MAIN POOLING ENGINE
 # ==========================================
@@ -345,7 +344,8 @@ with tab1:
             type=["csv", "xlsx", "xls"], 
             help="Provide the manifest file containing real-world freezer locations to generate the initial 1536 to 384 pool picklist file."
         )
-     def process_sdf(file_path):
+
+    def process_sdf(file_path):
         supplier = Chem.SDMolSupplier(file_path)
         data = []
         omissions = []
@@ -431,8 +431,7 @@ with tab1:
                 continue
                 
         return pd.DataFrame(data), pd.DataFrame(omissions)
-
-
+    
     def assign_wells_advanced(df, target_size, prefix, vol_comp, target_source_vol_ul, lib_stock_uM, assay_vol, assay_conc):
         pooled_records = []
         rows = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P']
