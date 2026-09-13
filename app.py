@@ -863,7 +863,7 @@ with tab4:
     with col_r3:
         sdf_up_recon = st.file_uploader("3. Optional: Upload SDF File to Restore Structures (.sdf)", type=["sdf"], key="sdf_up_recon")
 
-    st.info(f"💡 **Active Campaign Settings (from Configuration Panel):** "
+    st.info(f"**Active Campaign Settings (from Configuration Panel):** "
             f"Assay Target: **{desired_conc} µM** | "
             f"Assay Well Vol: **{dest_well_vol} µL** | "
             f"Source Working Vol: **{target_source_vol_ul} µL** | "
