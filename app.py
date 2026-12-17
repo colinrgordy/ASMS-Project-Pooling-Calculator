@@ -357,22 +357,24 @@ with tab1:
             if mol is None:
                 omissions.append({
                     'SDF_Record_Index': idx + 1,
+                    'Full_ID': "UNPARSEABLE_RECORD",
                     'NCGC_ID': "UNPARSEABLE_RECORD",
                     'Omission_Reason': "Corrupted / Dead SDF Record Block"
                 })
                 continue
             
-            sample_id = None
+            raw_id = None
             for prop_name in ['NCGC_ID', 'NCGC', 'SAMPLE_ID', 'Sample_ID', 'Name', 'ID', 'sample_id', 'id', '_Name']:
                 if mol.HasProp(prop_name) and mol.GetProp(prop_name).strip():
-                    sample_id = mol.GetProp(prop_name).strip()
+                    raw_id = mol.GetProp(prop_name).strip()
                     break
             
-            if not sample_id: 
-                sample_id = f"UNKNOWN_ID_REC_{idx + 1}"
+            if not raw_id:
+                full_id = f"UNKNOWN_ID_REC_{idx + 1}"
+                sample_id = full_id
             else:
-                if '-' in str(sample_id):
-                    sample_id = str(sample_id).split('-')[0]
+                full_id = str(raw_id)
+                sample_id = full_id.split('-')[0] if '-' in full_id else full_id
             
             working_mol = mol
             if len(Chem.GetMolFrags(mol)) > 1:
@@ -389,6 +391,7 @@ with tab1:
                 if exact_mass == 0:
                     omissions.append({
                         'SDF_Record_Index': idx + 1,
+                        'Full_ID': full_id,
                         'NCGC_ID': sample_id,
                         'Omission_Reason': "Empty Record (Zero Molecular Weight)"
                     })
@@ -397,6 +400,7 @@ with tab1:
                 if not smiles or smiles.strip() == "":
                     omissions.append({
                         'SDF_Record_Index': idx + 1,
+                        'Full_ID': full_id,
                         'NCGC_ID': sample_id,
                         'Omission_Reason': "Missing Structural SMILES Data String"
                     })
@@ -416,6 +420,8 @@ with tab1:
                     target_mz = exact_mass + 1.0073
                     
                 data.append({
+                    'SDF_Record_Index': idx + 1,
+                    'FULL_SAMPLE_ID': full_id,
                     'SAMPLE_ID': sample_id,
                     'Exact_Mass': exact_mass,
                     'Target_m_z': target_mz,
@@ -425,6 +431,7 @@ with tab1:
             except Exception as e:
                 omissions.append({
                     'SDF_Record_Index': idx + 1,
+                    'Full_ID': full_id,
                     'NCGC_ID': sample_id,
                     'Omission_Reason': f"Unexpected Processing Exception: {str(e)}"
                 })
@@ -524,12 +531,52 @@ with tab1:
             if os.path.exists(local_tmp_path): os.remove(local_tmp_path)
             
             if not raw_df.empty:
-                # PREVENT DUPLICATE SDF COMPOUND POOLING
-                raw_df = raw_df.drop_duplicates(subset=['SAMPLE_ID'], keep='first').reset_index(drop=True)
+                raw_df_all = raw_df.copy()
+                total_sdf_records = len(raw_df_all) + len(skipped_df)
+                audit_entries = []
+                
+                # 1. Log SDF Parsing / Structural Omissions
+                if not skipped_df.empty:
+                    for _, r in skipped_df.iterrows():
+                        audit_entries.append({
+                            'Category': '1. SDF Parsing / Structural Omission',
+                            'Full_ID': r.get('Full_ID', r['NCGC_ID']),
+                            'Base_NCGC_ID': r['NCGC_ID'],
+                            'Plate_1536': '',
+                            'Well_1536': '',
+                            'Measured_Volume_uL': None,
+                            'Details': f"SDF Record #{r['SDF_Record_Index']}: {r['Omission_Reason']}"
+                        })
+                
+                # 2. Deduplicate SDF on Base NCGC ID & Log Collapsed Lots
+                sdf_kept_map = raw_df_all.drop_duplicates(subset=['SAMPLE_ID'], keep='first').set_index('SAMPLE_ID')['FULL_SAMPLE_ID'].to_dict()
+                sdf_dups_mask = raw_df_all.duplicated(subset=['SAMPLE_ID'], keep='first')
+                sdf_dups_df = raw_df_all[sdf_dups_mask]
+                for _, r in sdf_dups_df.iterrows():
+                    audit_entries.append({
+                        'Category': '2. SDF Duplicate Lot Collapsed',
+                        'Full_ID': r['FULL_SAMPLE_ID'],
+                        'Base_NCGC_ID': r['SAMPLE_ID'],
+                        'Plate_1536': '',
+                        'Well_1536': '',
+                        'Measured_Volume_uL': None,
+                        'Details': f"Duplicate lot in SDF (Record #{r['SDF_Record_Index']}); parent represented by {sdf_kept_map[r['SAMPLE_ID']]}"
+                    })
+                
+                raw_df = raw_df_all[~sdf_dups_mask].reset_index(drop=True)
+                sdf_unique_count = len(raw_df)
+                
+                summary_rows = [
+                    {'Funnel': 'SDF Structure Funnel', 'Step': '1. Raw Records in SDF File', 'Change': f"{total_sdf_records}", 'Running_Total': total_sdf_records},
+                    {'Funnel': 'SDF Structure Funnel', 'Step': '2. RDKit Parsing / Structural Omissions', 'Change': f"-{len(skipped_df)}", 'Running_Total': len(raw_df_all)},
+                    {'Funnel': 'SDF Structure Funnel', 'Step': '3. Duplicate Lots Collapsed (Base NCGC ID)', 'Change': f"-{len(sdf_dups_df)}", 'Running_Total': sdf_unique_count},
+                ]
                 
                 inv_df_ready = None
                 expected_plt_col = None
                 expected_wel_col = None
+                rescued_count = 0
+                
                 if uploaded_inventory is not None:
                     try:
                         if uploaded_inventory.name.endswith('.csv'):
@@ -543,17 +590,88 @@ with tab1:
                         expected_wel_col = next((c for c in inv_df.columns if 'WELL' in c.upper() or 'COORD' in c.upper()), None)
                         
                         if expected_id_col and expected_plt_col and expected_wel_col:
-                            inv_df['match_id'] = inv_df[expected_id_col].astype(str).str.strip().apply(lambda x: x.split('-')[0])
-                            if 'Measured_Volume_uL' in inv_df.columns:
-                                inv_df = inv_df.sort_values(by='Measured_Volume_uL', ascending=False)
-                            inv_df_ready = inv_df.drop_duplicates(subset=['match_id'], keep='first').reset_index(drop=True)
+                            inv_df['full_id_clean'] = inv_df[expected_id_col].astype(str).str.strip()
+                            inv_df['match_id'] = inv_df['full_id_clean'].apply(lambda x: x.split('-')[0])
+                            total_map_rows = len(inv_df)
+                            valid_sdf_ids = set(raw_df['SAMPLE_ID'])
                             
-                            # Filter SDF to ONLY compounds present in the uploaded 1536 Master Map BEFORE pooling
-                            pre_filter_count = len(raw_df)
-                            raw_df = raw_df[raw_df['SAMPLE_ID'].isin(inv_df_ready['match_id'])].reset_index(drop=True)
-                            dropped_missing = pre_filter_count - len(raw_df)
-                            if dropped_missing > 0:
-                                st.info(f"Pre-filtered SDF to Master Map: Pooling **{len(raw_df)}** available unique compounds ({dropped_missing} depleted/unmapped SDF compounds excluded before well assignment).")
+                            # 3. Log Master Map Rows Missing a Valid SDF Structure
+                            map_unmatched = inv_df[~inv_df['match_id'].isin(valid_sdf_ids)]
+                            for _, r in map_unmatched.iterrows():
+                                audit_entries.append({
+                                    'Category': '3. Master Map Well Missing Valid SDF Structure',
+                                    'Full_ID': r['full_id_clean'],
+                                    'Base_NCGC_ID': r['match_id'],
+                                    'Plate_1536': r[expected_plt_col],
+                                    'Well_1536': r[expected_wel_col],
+                                    'Measured_Volume_uL': r['Measured_Volume_uL'] if 'Measured_Volume_uL' in inv_df.columns else None,
+                                    'Details': 'Present in 1536 Master Map, but excluded because SDF record was missing or failed RDKit parsing'
+                                })
+                            
+                            inv_valid = inv_df[inv_df['match_id'].isin(valid_sdf_ids)].copy()
+                            
+                            # 4. Deduplicate Master Map (Keep Fullest Well) & Log Skipped Backup Wells
+                            if 'Measured_Volume_uL' in inv_valid.columns:
+                                inv_valid = inv_valid.sort_values(by='Measured_Volume_uL', ascending=False)
+                            
+                            inv_dups_mask = inv_valid.duplicated(subset=['match_id'], keep='first')
+                            inv_df_ready = inv_valid[~inv_dups_mask].reset_index(drop=True)
+                            inv_skipped_dups = inv_valid[inv_dups_mask]
+                            
+                            kept_well_lookup = {}
+                            for _, r in inv_df_ready.iterrows():
+                                vol_txt = f" @ {r['Measured_Volume_uL']} µL" if 'Measured_Volume_uL' in inv_df_ready.columns and pd.notna(r['Measured_Volume_uL']) else ""
+                                kept_well_lookup[r['match_id']] = f"{r['full_id_clean']} ({r[expected_plt_col]} {r[expected_wel_col]}{vol_txt})"
+                            
+                            for _, r in inv_skipped_dups.iterrows():
+                                audit_entries.append({
+                                    'Category': '4. Master Map Backup/Duplicate Well Skipped',
+                                    'Full_ID': r['full_id_clean'],
+                                    'Base_NCGC_ID': r['match_id'],
+                                    'Plate_1536': r[expected_plt_col],
+                                    'Well_1536': r[expected_wel_col],
+                                    'Measured_Volume_uL': r['Measured_Volume_uL'] if 'Measured_Volume_uL' in inv_valid.columns else None,
+                                    'Details': f"Backup lot/well skipped to prevent double-dispensing; kept {kept_well_lookup[r['match_id']]}"
+                                })
+                            
+                            # 5. Pre-Filter SDF to Available Master Map Compounds & Log Excluded Compounds
+                            available_map_ids = set(inv_df_ready['match_id'])
+                            sdf_not_in_map = raw_df[~raw_df['SAMPLE_ID'].isin(available_map_ids)]
+                            for _, r in sdf_not_in_map.iterrows():
+                                audit_entries.append({
+                                    'Category': '5. SDF Compound Excluded (Depleted / Not in Master Map)',
+                                    'Full_ID': r['FULL_SAMPLE_ID'],
+                                    'Base_NCGC_ID': r['SAMPLE_ID'],
+                                    'Plate_1536': '',
+                                    'Well_1536': '',
+                                    'Measured_Volume_uL': None,
+                                    'Details': 'Valid SDF structure, but no passing well in uploaded 1536 Master Map (depleted below cutoff or absent)'
+                                })
+                            
+                            # 6. Detect Rescued Compounds (Depleted Lot Replaced by a Passing Backup Lot)
+                            inv_full_set = set(inv_valid['full_id_clean'])
+                            for _, r in raw_df_all.iterrows():
+                                if r['SAMPLE_ID'] in available_map_ids and r['FULL_SAMPLE_ID'] not in inv_full_set:
+                                    rescued_count += 1
+                                    audit_entries.append({
+                                        'Category': '6. Rescued (Depleted Lot Replaced by Backup Lot)',
+                                        'Full_ID': r['FULL_SAMPLE_ID'],
+                                        'Base_NCGC_ID': r['SAMPLE_ID'],
+                                        'Plate_1536': '',
+                                        'Well_1536': '',
+                                        'Measured_Volume_uL': None,
+                                        'Details': f"This lot was depleted/absent in Master Map, but parent was STILL POOLED using {kept_well_lookup[r['SAMPLE_ID']]}"
+                                    })
+                            
+                            raw_df = raw_df[raw_df['SAMPLE_ID'].isin(available_map_ids)].reset_index(drop=True)
+                            
+                            summary_rows.append({'Funnel': 'SDF Structure Funnel', 'Step': '4. Excluded (Depleted / Absent from Master Map)', 'Change': f"-{len(sdf_not_in_map)}", 'Running_Total': len(raw_df)})
+                            summary_rows.append({'Funnel': '1536 Master Map Funnel', 'Step': '1. Total Rows in Uploaded Master Map', 'Change': f"{total_map_rows}", 'Running_Total': total_map_rows})
+                            summary_rows.append({'Funnel': '1536 Master Map Funnel', 'Step': '2. Wells Missing Valid SDF Structure', 'Change': f"-{len(map_unmatched)}", 'Running_Total': len(inv_valid)})
+                            summary_rows.append({'Funnel': '1536 Master Map Funnel', 'Step': '3. Backup / Duplicate Wells Skipped (Fullest Kept)', 'Change': f"-{len(inv_skipped_dups)}", 'Running_Total': len(inv_df_ready)})
+                            
+                            rescue_note = f" | **{rescued_count}** depleted lots rescued via backup lots" if rescued_count > 0 else ""
+                            st.info(f"Pre-filtered SDF to Master Map: Pooling **{len(raw_df)}** available unique compounds ({len(sdf_not_in_map)} depleted/unmapped SDF compounds excluded; {len(inv_skipped_dups)} duplicate-lot backup wells skipped{rescue_note}).")
                         else:
                             st.error(f"**Missing Required Mapping Columns:** Need 'NCGC_ID', 'Plate_1536', and 'Well_1536' in Master Map. Found columns: {list(inv_df.columns)}")
                     except Exception as ex:
@@ -607,12 +725,40 @@ with tab1:
                 dash_col3.metric("96-Well Assay Plates", plates_needed)
                 dash_col4.metric("DMSO Back-Flush Actions", backflush_wells_count)
                 
-                with st.expander("Click to view structural omissions and data anomalies"):
-                    if not skipped_df.empty:
-                        st.warning(f"Total entries filtered out from raw input file: {len(skipped_df)}")
-                        st.dataframe(skipped_df, use_container_width=True)
+                summary_df = pd.DataFrame(summary_rows)
+                audit_df = pd.DataFrame(audit_entries, columns=['Category', 'Full_ID', 'Base_NCGC_ID', 'Plate_1536', 'Well_1536', 'Measured_Volume_uL', 'Details'])
+                
+                with st.expander("Click to view compound accounting breakdown & removal audit log"):
+                    st.markdown("#### Mathematical Reconciliation")
+                    st.dataframe(summary_df, use_container_width=True, hide_index=True)
+                    
+                    st.markdown("#### Detailed Removal, Deduplication & Rescue Log")
+                    if not audit_df.empty:
+                        cat_counts = audit_df['Category'].value_counts().sort_index()
+                        cat_options = ["All Categories"] + [f"{cat} ({cnt})" for cat, cnt in cat_counts.items()]
+                        selected_opt = st.selectbox("Filter log by reason:", cat_options, key="audit_cat_filter")
+                        
+                        if selected_opt == "All Categories":
+                            display_audit = audit_df
+                        else:
+                            selected_cat = selected_opt.rsplit(" (", 1)[0]
+                            display_audit = audit_df[audit_df['Category'] == selected_cat]
+                        
+                        st.dataframe(display_audit, use_container_width=True, hide_index=True)
+                        
+                        buf_audit = io.BytesIO()
+                        with pd.ExcelWriter(buf_audit, engine='openpyxl') as writer:
+                            summary_df.to_excel(writer, sheet_name="Math_Breakdown", index=False)
+                            audit_df.to_excel(writer, sheet_name="Removal_Audit_Log", index=False)
+                        buf_audit.seek(0)
+                        st.download_button(
+                            label="Download Compound Accounting & Audit Report (.xlsx)",
+                            data=buf_audit,
+                            file_name=f"{plate_prefix.strip().lower()}_compound_audit_log.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        )
                     else:
-                        st.info("Pristine Library File: 0 structural exclusions or parsing failures recorded.")
+                        st.info("Pristine Library: 0 structural omissions, duplicates, or exclusions recorded.")
                 
                 violating_pools = len(source_map[source_map['Min_Δm/z_In_Well'] < min_mz_threshold][['Source_Plate_384', 'Source_Well_384']].drop_duplicates())
                 if violating_pools > 0:
