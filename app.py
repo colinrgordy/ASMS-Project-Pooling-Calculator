@@ -363,9 +363,9 @@ with tab1:
                 continue
             
             sample_id = None
-            for prop_name in ['NCGC_ID', 'NCGC', '_Name', 'SAMPLE_ID', 'Name', 'ID', 'sample_id', 'id']:
-                if mol.HasProp(prop_name):
-                    sample_id = mol.GetProp(prop_name)
+            for prop_name in ['NCGC_ID', 'NCGC', 'SAMPLE_ID', 'Sample_ID', 'Name', 'ID', 'sample_id', 'id', '_Name']:
+                if mol.HasProp(prop_name) and mol.GetProp(prop_name).strip():
+                    sample_id = mol.GetProp(prop_name).strip()
                     break
             
             if not sample_id: 
@@ -931,10 +931,10 @@ with tab4:
                     sdf_smiles_map = {}
                     for mol in supplier:
                         if mol is None: continue
-                        sample_id = None
-                        for prop in ['SAMPLE_ID', 'Name', 'ID', 'sample_id', 'id']:
-                            if mol.HasProp(prop):
-                                sample_id = mol.GetProp(prop)
+                       sample_id = None
+                        for prop in ['NCGC_ID', 'NCGC', 'SAMPLE_ID', 'Sample_ID', 'Name', 'ID', 'sample_id', 'id', '_Name']:
+                            if mol.HasProp(prop) and mol.GetProp(prop).strip():
+                                sample_id = mol.GetProp(prop).strip()
                                 break
                         if sample_id:
                             base_id = str(sample_id).split('-')[0]
