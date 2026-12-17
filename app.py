@@ -772,7 +772,8 @@ with tab3:
                 map_df = pd.read_csv(s_map)
             else:
                 map_df = pd.read_excel(s_map)
-
+            map_df = map_df.dropna(axis=1, how='all')
+            map_df = map_df.loc[:, ~map_df.columns.astype(str).str.startswith('Unnamed:')]
             df_survey_raw = pd.read_excel(s_survey, header=None)
             
             row_letters = ['A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z','AA','AB','AC','AD','AE','AF']
