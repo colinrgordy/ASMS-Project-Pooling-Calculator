@@ -527,6 +527,42 @@ with tab1:
                 # PREVENT DUPLICATE SDF COMPOUND POOLING
                 raw_df = raw_df.drop_duplicates(subset=['SAMPLE_ID'], keep='first').reset_index(drop=True)
                 
+                inv_df_ready = None
+                expected_plt_col = None
+                expected_wel_col = None
+                if uploaded_inventory is not None:
+                    try:
+                        if uploaded_inventory.name.endswith('.csv'):
+                            inv_df = pd.read_csv(uploaded_inventory)
+                        else:
+                            inv_df = pd.read_excel(uploaded_inventory)
+                        
+                        inv_df.columns = [str(c).strip() for c in inv_df.columns]
+                        expected_id_col = next((c for c in inv_df.columns if c.upper() in ['NCGC_ID', 'SAMPLE_ID', 'ID', 'COMPOUND_ID']), None)
+                        expected_plt_col = next((c for c in inv_df.columns if 'PLATE' in c.upper() or 'BARCODE' in c.upper()), None)
+                        expected_wel_col = next((c for c in inv_df.columns if 'WELL' in c.upper() or 'COORD' in c.upper()), None)
+                        
+                        if expected_id_col and expected_plt_col and expected_wel_col:
+                            inv_df['match_id'] = inv_df[expected_id_col].astype(str).str.strip().apply(lambda x: x.split('-')[0])
+                            if 'Measured_Volume_uL' in inv_df.columns:
+                                inv_df = inv_df.sort_values(by='Measured_Volume_uL', ascending=False)
+                            inv_df_ready = inv_df.drop_duplicates(subset=['match_id'], keep='first').reset_index(drop=True)
+                            
+                            # Filter SDF to ONLY compounds present in the uploaded 1536 Master Map BEFORE pooling
+                            pre_filter_count = len(raw_df)
+                            raw_df = raw_df[raw_df['SAMPLE_ID'].isin(inv_df_ready['match_id'])].reset_index(drop=True)
+                            dropped_missing = pre_filter_count - len(raw_df)
+                            if dropped_missing > 0:
+                                st.info(f"Pre-filtered SDF to Master Map: Pooling **{len(raw_df)}** available unique compounds ({dropped_missing} depleted/unmapped SDF compounds excluded before well assignment).")
+                        else:
+                            st.error(f"**Missing Required Mapping Columns:** Need 'NCGC_ID', 'Plate_1536', and 'Well_1536' in Master Map. Found columns: {list(inv_df.columns)}")
+                    except Exception as ex:
+                        st.error(f"Upstream pipeline error: {str(ex)}")
+                
+                if raw_df.empty:
+                    st.error("**0 Match IDs Identified:** Make sure your 1536 Master Map contains an 'NCGC_ID' column matching the SDF.")
+                    st.stop()
+                
                 lib_stock_uM = lib_stock_conc * 1000.0
                 
                 source_map = assign_wells_advanced(
@@ -558,10 +594,10 @@ with tab1:
                 source_map['Pool_Status'] = source_map.apply(lambda r: "COMPLETE" if r['Actual_Pool_Size'] == pool_size else f"⚠️ INCOMPLETE ({r['Actual_Pool_Size']}/{pool_size})", axis=1)
                 source_map = source_map.sort_values(by=['Source_Plate_384', 'Source_Well_384', 'Well_Sub_Index']).reset_index(drop=True)
                 
-                total_384_wells = len(source_map['Source_Well_384'].unique())
+                total_384_wells = len(source_map[['Source_Plate_384', 'Source_Well_384']].drop_duplicates())
                 total_96_wells = len(source_map[['Assay_Plate_96', 'Assay_Well_96']].drop_duplicates())
                 plates_needed = math.ceil(total_96_wells / 96)
-                backflush_wells_count = source_map[source_map['DMSO_Backflush_Volume_nL'] > 0]['Source_Well_384'].nunique()
+                backflush_wells_count = len(source_map[source_map['DMSO_Backflush_Volume_nL'] > 0][['Source_Plate_384', 'Source_Well_384']].drop_duplicates())
                 
                 st.success("HTS Screening manifests successfully generated!")
                 
@@ -578,7 +614,7 @@ with tab1:
                     else:
                         st.info("Pristine Library File: 0 structural exclusions or parsing failures recorded.")
                 
-                violating_pools = source_map[source_map['Min_Δm/z_In_Well'] < min_mz_threshold]['Source_Well_384'].nunique()
+                violating_pools = len(source_map[source_map['Min_Δm/z_In_Well'] < min_mz_threshold][['Source_Plate_384', 'Source_Well_384']].drop_duplicates())
                 if violating_pools > 0:
                     st.warning(f"Mass Resolution Alert: {violating_pools} well pools contain compounds falling below your preferred {min_mz_threshold} Da Δm/z resolution limit.")
                 else:
@@ -586,60 +622,38 @@ with tab1:
                     
                 st.markdown("### Download Campaign Assets")
                 
-                if uploaded_inventory is not None:
-                    try:
-                        if uploaded_inventory.name.endswith('.csv'):
-                            inv_df = pd.read_csv(uploaded_inventory)
-                        else:
-                            inv_df = pd.read_excel(uploaded_inventory)
+                if inv_df_ready is not None:
+                    source_map['match_id'] = source_map['NCGC_ID'].astype(str).str.strip().apply(lambda x: x.split('-')[0])
+                    consolidation_df = pd.merge(source_map, inv_df_ready, on='match_id', how='inner')
+                    
+                    if not consolidation_df.empty:
+                        picklist_1536_to_384 = consolidation_df[[
+                            expected_plt_col, expected_wel_col, 'Source_Plate_384', 'Source_Well_384'
+                        ]].copy()
+                        picklist_1536_to_384['Transfer Volume'] = vol_per_comp
+                        picklist_1536_to_384.columns = [
+                            'Source Plate Name', 'Source Well', 'Destination Plate Name', 'Destination Well', 'Transfer Volume'
+                        ]
                         
-                        inv_df.columns = [str(c).strip() for c in inv_df.columns]
+                        picklist_1536_to_384 = picklist_1536_to_384.drop_duplicates().reset_index(drop=True)
                         
-                        expected_id_col = next((c for c in inv_df.columns if c.upper() in ['NCGC_ID', 'SAMPLE_ID', 'ID', 'COMPOUND_ID']), None)
-                        expected_plt_col = next((c for c in inv_df.columns if 'PLATE' in c.upper() or 'BARCODE' in c.upper()), None)
-                        expected_wel_col = next((c for c in inv_df.columns if 'WELL' in c.upper() or 'COORD' in c.upper()), None)
+                        picklist_1536_to_384 = picklist_1536_to_384.sort_values(
+                            by=['Source Plate Name', 'Source Well', 'Destination Plate Name', 'Destination Well']
+                        ).reset_index(drop=True)
                         
-                        if expected_id_col and expected_plt_col and expected_wel_col:
-                            inv_df['match_id'] = inv_df[expected_id_col].astype(str).str.strip().apply(lambda x: x.split('-')[0])
-                            source_map['match_id'] = source_map['NCGC_ID'].astype(str).str.strip().apply(lambda x: x.split('-')[0])
-                            
-                            consolidation_df = pd.merge(source_map, inv_df, on='match_id', how='inner')
-                            
-                            if not consolidation_df.empty:
-                                picklist_1536_to_384 = consolidation_df[[
-                                    expected_plt_col, expected_wel_col, 'Source_Plate_384', 'Source_Well_384'
-                                ]].copy()
-                                picklist_1536_to_384['Transfer Volume'] = vol_per_comp
-                                picklist_1536_to_384.columns = [
-                                    'Source Plate Name', 'Source Well', 'Destination Plate Name', 'Destination Well', 'Transfer Volume'
-                                ]
-                                
-                                picklist_1536_to_384 = picklist_1536_to_384.drop_duplicates().reset_index(drop=True)
-                                
-                                picklist_1536_to_384 = picklist_1536_to_384.sort_values(
-                                    by=['Source Plate Name', 'Source Well', 'Destination Plate Name', 'Destination Well']
-                                ).reset_index(drop=True)
-                                
-                                buf_up = io.StringIO()
-                                picklist_1536_to_384.to_csv(buf_up, index=False)
-                                csv_up = buf_up.getvalue()
-                                
-                                st.success(f"**1536 ➔ 384 Consolidation Picklist Generated!** Matched {len(consolidation_df)} compound locations.")
-                                st.download_button(
-                                    label="0. Download 1536 ➔ 384 Consolidation Picklist (.csv)",
-                                    data=csv_up,
-                                    file_name=f"{plate_prefix.strip().lower()}_1536_to_384_consolidation.csv",
-                                    mime="text/csv",
-                                    type="primary",
-                                    use_container_width=False
-                                )
-                            else:
-                                st.error("**0 Match IDs Identified:** Make sure your 1536 Master Map contains an 'NCGC_ID' column matching the SDF.")
-                        else:
-                            st.error(f"**Missing Required Mapping Columns:** Need 'NCGC_ID', 'Plate_1536', and 'Well_1536' in Master Map. Found columns: {list(inv_df.columns)}")
-                    except Exception as ex:
-                        st.error(f"Upstream pipeline error: {str(ex)}")
-
+                        buf_up = io.StringIO()
+                        picklist_1536_to_384.to_csv(buf_up, index=False)
+                        csv_up = buf_up.getvalue()
+                        
+                        st.success(f"**1536 ➔ 384 Consolidation Picklist Generated!** Matched {len(consolidation_df)} compound locations.")
+                        st.download_button(
+                            label="0. Download 1536 ➔ 384 Consolidation Picklist (.csv)",
+                            data=csv_up,
+                            file_name=f"{plate_prefix.strip().lower()}_1536_to_384_consolidation.csv",
+                            mime="text/csv",
+                            type="primary",
+                            use_container_width=False
+                        )
                 down_col1, down_col2, down_col3, down_col4 = st.columns(4)
 
                 src_excel_cols = [
