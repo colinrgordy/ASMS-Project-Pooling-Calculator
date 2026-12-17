@@ -931,7 +931,7 @@ with tab4:
                     sdf_smiles_map = {}
                     for mol in supplier:
                         if mol is None: continue
-                       sample_id = None
+                        sample_id = None
                         for prop in ['NCGC_ID', 'NCGC', 'SAMPLE_ID', 'Sample_ID', 'Name', 'ID', 'sample_id', 'id', '_Name']:
                             if mol.HasProp(prop) and mol.GetProp(prop).strip():
                                 sample_id = mol.GetProp(prop).strip()
