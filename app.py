@@ -784,7 +784,7 @@ with tab1:
                         picklist_1536_to_384 = picklist_1536_to_384.drop_duplicates().reset_index(drop=True)
                         
                         picklist_1536_to_384 = picklist_1536_to_384.sort_values(
-                            by=['Source Plate Name', 'Source Well', 'Destination Plate Name', 'Destination Well']
+                            by=['Source Plate Name', 'Destination Plate Name', 'Source Well', 'Destination Well']
                         ).reset_index(drop=True)
                         
                         buf_up = io.StringIO()
