@@ -330,7 +330,7 @@ with tab1:
     with st.expander("Usage Notice, Disclaimer & License", expanded=False):
         st.markdown(
             "**Attribution & Use:** This tool represents months of development and refinement; "
-            "please be respectful and do not redistribute or repurpose it without permission.\n\n"
+            "please be respectful and do not redistribute or repurpose it without permission and/or proper attribution.\n\n"
             "**Disclaimer:** Provided as-is without warranty or guarantee of any kind. "
             "Users are responsible for validating all outputs and maintaining proper laboratory practices.\n\n"
             "**License:** Copyright © 2026 Colin Gordy, NCATS. All rights reserved. "
