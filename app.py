@@ -345,7 +345,7 @@ with tab1:
     )
 
     st.markdown("### Upload Core Campaign Assets")
-    st.info("**Have a 2D visual map or volume survey?** Use Tabs 2 or 3 above to unpivot or pre-filter depleted wells first!")
+    st.info("**Have a 2D visual map or volume survey?** Use Tabs 2 or 3 above to unpivot or pre-filter depleted wells first.")
 
     up_col1, up_col2 = st.columns(2)
 
@@ -731,7 +731,7 @@ with tab1:
                 plates_needed = math.ceil(total_96_wells / 96)
                 backflush_wells_count = len(source_map[source_map['DMSO_Backflush_Volume_nL'] > 0][['Source_Plate_384', 'Source_Well_384']].drop_duplicates())
                 
-                st.success("HTS Screening manifests successfully generated!")
+                st.success("HTS Screening manifests successfully generated.")
                 
                 dash_col1, dash_col2, dash_col3, dash_col4 = st.columns(4)
                 dash_col1.metric("Total Library Compounds", len(raw_df))
@@ -812,7 +812,7 @@ with tab1:
                         picklist_1536_to_384.to_csv(buf_up, index=False)
                         csv_up = buf_up.getvalue()
                         
-                        st.success(f"**1536 ➔ 384 Consolidation Picklist Generated!** Matched {len(consolidation_df)} compound locations (includes `Sample ID` for exact post-run reconciliation).")
+                        st.success(f"**1536 ➔ 384 Consolidation Picklist Generated.** Matched {len(consolidation_df)} compound locations (includes `Sample ID` for exact post-run reconciliation).")
                         st.download_button(
                             label="0. Download 1536 ➔ 384 Consolidation Picklist (.csv)",
                             data=csv_up,
@@ -1322,7 +1322,7 @@ with tab4:
                         exc_df = exc_df[~not_proc_mask].reset_index(drop=True)
 
             if exc_df.empty:
-                st.success("**0 Actual Dispense Failures Found!** Every processed transfer succeeded — your original Tab 1 manifests, HTML map, and picklists are already 100% accurate and require no reconciliation.")
+                st.success("**0 Actual Dispense Failures Found** Every processed transfer succeeded — your original Tab 1 manifests, HTML map, and picklists are already 100% accurate and require no reconciliation.")
                 st.stop()
 
             dest_well_col = next((c for c in exc_df.columns if 'DEST' in c.upper() and 'WELL' in c.upper()), None)
