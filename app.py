@@ -902,7 +902,7 @@ with tab1:
 # ==========================================
 with tab2:
     st.subheader("Universal 1536 Plate Map Formatter (2D Matrix & CoMa Tools)")
-    st.write("Upload either **2D visual grid Excel sheets** (A–AF rows, like NPC) or **linearized CoMa Tools exports** (.xlsx/.csv). Format is auto-detected, wells are normalized (`A005` ➔ `A05`), stock concentrations are audited against your sidebar setting, and clean engine-ready CSV manifests are generated.")
+    st.write("Upload either **2D visual grid Excel sheets** (A–AF layout) or **linearized CoMa Tools exports** (.xlsx/.csv). Format is auto-detected, wells are normalized (`A005` ➔ `A05`), stock concentrations are audited against your sidebar setting, and clean engine-ready CSV manifests are generated.")
 
     uploaded_map_files = st.file_uploader(
         "Upload Plate Map File(s) (.xlsx, .xls, .csv)", 
