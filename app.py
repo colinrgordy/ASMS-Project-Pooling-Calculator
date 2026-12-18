@@ -16,7 +16,7 @@ st.title("ASMS Project Compound Pooling Engine")
 # Top Navigation Tabs
 tab1, tab2, tab3, tab4 = st.tabs([
     "1. Pooling Engine", 
-    "2. Map Unpivoter", 
+    "2. Map Formatter", 
     "3. Survey Pre-Filter", 
     "4. Post-Run Reconciler"
 ])
