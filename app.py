@@ -43,6 +43,101 @@ st.sidebar.subheader("3. Echo Assay Calculator")
 dest_well_vol = st.sidebar.number_input("Assay Plate: Total Well Volume (µL)", min_value=1.0, max_value=500.0, value=50.0, step=5.0)
 desired_conc = st.sidebar.number_input("Assay Plate: Target Concentration (µM)", min_value=0.1, max_value=100.0, value=10.0, step=1.0)
 
+def _supports_ignore_on_download():
+    try:
+        parts = tuple(int(p) for p in re.findall(r'\d+', st.__version__)[:2])
+        return parts >= (1, 44)
+    except Exception:
+        return False
+
+DOWNLOAD_BTN_EXTRA_KWARGS = {"on_click": "ignore"} if _supports_ignore_on_download() else {}
+
+
+@st.cache_data(show_spinner=False)
+def build_excel_bytes(sheets_tuple):
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine='openpyxl') as writer:
+        for sheet_name, df_sheet in sheets_tuple:
+            if df_sheet is not None and not df_sheet.empty:
+                df_sheet.to_excel(writer, sheet_name=sheet_name, index=False)
+    return buf.getvalue()
+
+
+@st.cache_data(show_spinner=False)
+def parse_coma_lookup_cached(coma_file_blobs):
+    coma_lookup = {}
+    coma_rows_loaded = 0
+    for fname, raw_bytes in coma_file_blobs:
+        if fname.lower().endswith('.csv'):
+            c_sheets = [(fname, pd.read_csv(io.BytesIO(raw_bytes)))]
+        else:
+            c_xls = pd.ExcelFile(io.BytesIO(raw_bytes))
+            c_sheets = [(sn, pd.read_excel(c_xls, sheet_name=sn)) for sn in c_xls.sheet_names]
+
+        for sn, cdf in c_sheets:
+            cols_up = {str(c).strip().upper(): c for c in cdf.columns}
+            p_col = next((cols_up[k] for k in ['PLATE BARCODE', 'PLATE_BARCODE', 'PLATE_1536', 'PLATE NAME', 'PLATE_NAME', 'BARCODE', 'PLATE'] if k in cols_up), None)
+            w_col = next((cols_up[k] for k in ['WELL', 'WELL_1536', 'WELL ID', 'WELL_ID', 'COORD', 'COORDINATE'] if k in cols_up), None)
+            id_col = next((cols_up[k] for k in ['SAMPLE ID', 'SAMPLE_ID', 'NCGC_ID', 'NCGC ID', 'COMPOUND_ID'] if k in cols_up), None)
+            conc_col = next((cols_up[k] for k in ['CONCENTRATION (UM)', 'CONCENTRATION (ΜM)', 'CONCENTRATION_UM', 'CONC (UM)', 'CONC_UM', 'CONCENTRATION'] if k in cols_up), None)
+
+            if not (p_col and w_col and conc_col):
+                continue
+
+            for _, r in cdf.iterrows():
+                if pd.isna(r[p_col]) or pd.isna(r[w_col]):
+                    continue
+                b_key = extract_plate_barcode(r[p_col])
+                w_norm = normalize_well_id(r[w_col])
+                full_id_val = str(r[id_col]).strip() if (id_col and pd.notna(r[id_col])) else ""
+                base_id_val = full_id_val.split('-')[0] if full_id_val else ""
+                conc_val = pd.to_numeric(r[conc_col], errors='coerce')
+                coma_lookup[(b_key, w_norm)] = {
+                    'Plate_Barcode': str(r[p_col]).strip(),
+                    'Well_1536': w_norm,
+                    'Dispensed_Lot_ID': full_id_val,
+                    'Base_ID': base_id_val,
+                    'Stock_Conc_1536_uM': float(conc_val) if pd.notna(conc_val) else None
+                }
+                coma_rows_loaded += 1
+    return coma_lookup, coma_rows_loaded
+
+
+@st.cache_data(show_spinner=False)
+def parse_picklists_bridge_cached(picklist_file_blobs, coma_lookup):
+    bridge_map = {}
+    picklist_rows_loaded = 0
+    for fname, raw_bytes in picklist_file_blobs:
+        pdf = pd.read_csv(io.BytesIO(raw_bytes)) if fname.lower().endswith('.csv') else pd.read_excel(io.BytesIO(raw_bytes))
+        pdf.columns = [str(c).strip() for c in pdf.columns]
+        sp_c = next((c for c in pdf.columns if 'SOURCE' in c.upper() and 'PLATE' in c.upper()), None)
+        sw_c = next((c for c in pdf.columns if 'SOURCE' in c.upper() and 'WELL' in c.upper()), None)
+        dp_c = next((c for c in pdf.columns if 'DEST' in c.upper() and 'PLATE' in c.upper()), None)
+        dw_c = next((c for c in pdf.columns if 'DEST' in c.upper() and 'WELL' in c.upper()), None)
+        if not (sp_c and sw_c and dp_c and dw_c):
+            continue
+
+        for _, r in pdf.iterrows():
+            if pd.isna(r[sp_c]) or pd.isna(r[sw_c]) or pd.isna(r[dp_c]) or pd.isna(r[dw_c]):
+                continue
+            picklist_rows_loaded += 1
+            sp_raw = str(r[sp_c]).strip()
+            b_key = extract_plate_barcode(sp_raw)
+            sw_norm = normalize_well_id(r[sw_c])
+            dp_norm = str(r[dp_c]).strip()
+            dw_norm = normalize_well_id(r[dw_c])
+
+            hit = coma_lookup.get((b_key, sw_norm))
+            if hit and hit['Base_ID']:
+                bridge_map[(dp_norm, dw_norm, hit['Base_ID'])] = {
+                    'Plate_1536': sp_raw,
+                    'Well_1536': sw_norm,
+                    'Dispensed_Lot_ID': hit['Dispensed_Lot_ID'],
+                    'Stock_Conc_1536_uM': hit['Stock_Conc_1536_uM']
+                }
+    return bridge_map, picklist_rows_loaded
+
+
 def normalize_well_id(well_val):
     if pd.isna(well_val):
         return ""
@@ -153,6 +248,7 @@ def build_well_conc_summary(df):
     return pd.DataFrame(rows)
 
 
+@st.cache_data(show_spinner=False)
 def generate_dual_interactive_html(df, target_pool_max):
     source_dict = {}
     assay_dict = {}
@@ -514,7 +610,7 @@ with tab1:
         "transfers to 96-well assay plates."
     )
     st.caption(
-        "Created by **Colin Gordy** (NCATS) · "
+       "Created by **Colin Gordy** (NCATS) · "
         "Bugs & feature requests: [colin.gordy@nih.gov](mailto:colin.gordy@nih.gov) · " \
         "GitHub: [colinrgordy](https://github.com/colinrgordy) ·"
         "LinkedIn: [Colin Gordy](https://www.linkedin.com/in/colin-gordy-32031b267/?lipi=urn%3Ali%3Apage%3Ad_flagship3_profile_view_base_contact_details%3BeQKXw72rQ2OWYloN7x7RHQ%3D%3D) · "
@@ -962,16 +1058,14 @@ with tab1:
                         
                         st.dataframe(display_audit, use_container_width=True, hide_index=True)
                         
-                        buf_audit = io.BytesIO()
-                        with pd.ExcelWriter(buf_audit, engine='openpyxl') as writer:
-                            summary_df.to_excel(writer, sheet_name="Math_Breakdown", index=False)
-                            audit_df.to_excel(writer, sheet_name="Removal_Audit_Log", index=False)
-                        buf_audit.seek(0)
+                        audit_xlsx_bytes = build_excel_bytes((("Math_Breakdown", summary_df), ("Removal_Audit_Log", audit_df)))
                         st.download_button(
                             label="Download Compound Accounting & Audit Report (.xlsx)",
-                            data=buf_audit,
+                            data=audit_xlsx_bytes,
                             file_name=f"{plate_prefix.strip().lower()}_compound_audit_log.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key="t1_dl_audit",
+                            **DOWNLOAD_BTN_EXTRA_KWARGS
                         )
                     else:
                         st.info("Pristine Library: 0 structural omissions, duplicates, or exclusions recorded.")
@@ -1077,7 +1171,9 @@ with tab1:
                             file_name=f"{plate_prefix.strip().lower()}_1536_to_384_consolidation.csv",
                             mime="text/csv",
                             type="primary",
-                            use_container_width=False
+                            use_container_width=False,
+                            key="t1_dl_consol",
+                            **DOWNLOAD_BTN_EXTRA_KWARGS
                         )
                 down_col1, down_col2, down_col3, down_col4 = st.columns(4)
 
@@ -1090,18 +1186,18 @@ with tab1:
                     src_excel_cols = src_excel_cols[:8] + ['Plate_1536', 'Well_1536'] + src_excel_cols[8:]
                 if has_mixed_stocks_tab1:
                     src_excel_cols = src_excel_cols[:-2] + [c for c in conc_extra_cols if c in source_map.columns] + src_excel_cols[-2:]
-                buf_src = io.BytesIO()
-                with pd.ExcelWriter(buf_src, engine='openpyxl') as writer:
-                    source_map[src_excel_cols].to_excel(writer, sheet_name="384_Source_Prep", index=False)
-                    if not well_conc_summary_tab1.empty:
-                        well_conc_summary_tab1.to_excel(writer, sheet_name="Well_Conc_Summary", index=False)
-                buf_src.seek(0)
+                t1_src_sheets = [("384_Source_Prep", source_map[src_excel_cols])]
+                if not well_conc_summary_tab1.empty:
+                    t1_src_sheets.append(("Well_Conc_Summary", well_conc_summary_tab1))
+                src_xlsx_bytes = build_excel_bytes(tuple(t1_src_sheets))
                 down_col1.download_button(
                     label="1. Download Source Prep Workbook (.xlsx)",
-                    data=buf_src,
+                    data=src_xlsx_bytes,
                     file_name=f"{plate_prefix.strip().lower()}_source_prep_manifest.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="t1_dl_src",
+                    **DOWNLOAD_BTN_EXTRA_KWARGS
                 )
                 
                 asy_excel_cols = [
@@ -1111,18 +1207,18 @@ with tab1:
                 ]
                 if has_mixed_stocks_tab1:
                     asy_excel_cols = asy_excel_cols + [c for c in conc_extra_cols if c in source_map.columns]
-                buf_asy = io.BytesIO()
-                with pd.ExcelWriter(buf_asy, engine='openpyxl') as writer:
-                    source_map[asy_excel_cols].to_excel(writer, sheet_name="96_Assay_Run", index=False)
-                    if not well_conc_summary_tab1.empty:
-                        well_conc_summary_tab1.to_excel(writer, sheet_name="Well_Conc_Summary", index=False)
-                buf_asy.seek(0)
+                t1_asy_sheets = [("96_Assay_Run", source_map[asy_excel_cols])]
+                if not well_conc_summary_tab1.empty:
+                    t1_asy_sheets.append(("Well_Conc_Summary", well_conc_summary_tab1))
+                asy_xlsx_bytes = build_excel_bytes(tuple(t1_asy_sheets))
                 down_col2.download_button(
                     label="2. Download Assay Run Manifest (.xlsx)",
-                    data=buf_asy,
+                    data=asy_xlsx_bytes,
                     file_name=f"{plate_prefix.strip().lower()}_assay_run_manifest.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="t1_dl_asy",
+                    **DOWNLOAD_BTN_EXTRA_KWARGS
                 )
                 
                 html_payload = generate_dual_interactive_html(df=source_map, target_pool_max=pool_size)
@@ -1131,7 +1227,9 @@ with tab1:
                     data=html_payload,
                     file_name=f"{plate_prefix.strip().lower()}_campaign_map.html",
                     mime="text/html",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="t1_dl_html",
+                    **DOWNLOAD_BTN_EXTRA_KWARGS
                 )
                 
                 echo_picklist_df = source_map[[
@@ -1151,7 +1249,9 @@ with tab1:
                     data=csv_pick,
                     file_name=f"{plate_prefix.strip().lower()}_echo_assay_picklist.csv",
                     mime="text/csv",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="t1_dl_echo",
+                    **DOWNLOAD_BTN_EXTRA_KWARGS
                 )
                 
                 st.markdown("### Unified Data Matrix Preview")
@@ -1412,7 +1512,9 @@ with tab2:
                     out_filename,
                     "text/csv",
                     type="primary",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="t2_dl_clean",
+                    **DOWNLOAD_BTN_EXTRA_KWARGS
                 )
 
                 if not excluded_conc_df.empty:
@@ -1423,7 +1525,9 @@ with tab2:
                         buf_exc.getvalue(),
                         f"excluded_non_{int(target_stock_uM)}uM_wells.csv",
                         "text/csv",
-                        use_container_width=True
+                        use_container_width=True,
+                        key="t2_dl_excluded",
+                        **DOWNLOAD_BTN_EXTRA_KWARGS
                     )
         except Exception as e:
             st.error(f"Error processing file: {e}")
@@ -1513,7 +1617,7 @@ with tab3:
 
             buf_clean = io.StringIO()
             clean_wells.to_csv(buf_clean, index=False)
-            st.download_button("Download Cleaned 1536 Map (.csv)", buf_clean.getvalue(), "1536_master_map_sufficient_vol.csv", "text/csv", type="primary")
+            st.download_button("Download Cleaned 1536 Map (.csv)", buf_clean.getvalue(), "1536_master_map_sufficient_vol.csv", "text/csv", type="primary", key="t3_dl_clean", **DOWNLOAD_BTN_EXTRA_KWARGS)
 
             if not depleted_wells.empty:
                 st.subheader("Depleted Compounds Reorder Manifest")
@@ -1521,7 +1625,7 @@ with tab3:
                 
                 buf_dep = io.StringIO()
                 depleted_wells.to_csv(buf_dep, index=False)
-                st.download_button("Download Reorder Manifest (.csv)", buf_dep.getvalue(), "depleted_compounds_reorder_list.csv", "text/csv")
+                st.download_button("Download Reorder Manifest (.csv)", buf_dep.getvalue(), "depleted_compounds_reorder_list.csv", "text/csv", key="t3_dl_reorder", **DOWNLOAD_BTN_EXTRA_KWARGS)
 
         except Exception as ex:
             st.error(f"Error parsing survey file: {ex}")
@@ -1808,7 +1912,7 @@ with tab4:
                     
                     buf_mbf = io.StringIO()
                     master_bf.to_csv(buf_mbf, index=False)
-                    st.download_button("Master DMSO Back-flush Picklist (All Wells)", buf_mbf.getvalue(), "reconciled_master_dmso_backflush_picklist.csv", "text/csv", type="primary", use_container_width=True)
+                    st.download_button("Master DMSO Back-flush Picklist (All Wells)", buf_mbf.getvalue(), "reconciled_master_dmso_backflush_picklist.csv", "text/csv", type="primary", use_container_width=True, key="t4_dl_mbf", **DOWNLOAD_BTN_EXTRA_KWARGS)
 
                 with p_col2:
                     topup_rows = []
@@ -1824,7 +1928,7 @@ with tab4:
                     topup_bf = pd.DataFrame(topup_rows)
                     buf_tbf = io.StringIO()
                     topup_bf.to_csv(buf_tbf, index=False)
-                    st.download_button("Exception Top-Up Picklist Only (Delta Vol)", buf_tbf.getvalue(), "exception_topup_dmso_picklist.csv", "text/csv", use_container_width=True)
+                    st.download_button("Exception Top-Up Picklist Only (Delta Vol)", buf_tbf.getvalue(), "exception_topup_dmso_picklist.csv", "text/csv", use_container_width=True, key="t4_dl_tbf", **DOWNLOAD_BTN_EXTRA_KWARGS)
 
                 st.markdown("### 2. Download Corrected Campaign Deliverables")
                 rc_col1, rc_col2, rc_col3, rc_col4 = st.columns(4)
@@ -1835,18 +1939,18 @@ with tab4:
                     'Stock_Conc_1536_uM', 'Actual_Pool_Conc_384_uM', 'Actual_Assay_Conc_96_uM', 'Fold_vs_Baseline', 'Conc_Status', 'Ionization_Mode', 'SMILES'
                 ]
                 valid_src_cols = [c for c in src_excel_cols if c in reconciled_df.columns]
-                buf_rsrc = io.BytesIO()
-                with pd.ExcelWriter(buf_rsrc, engine='openpyxl') as writer:
-                    reconciled_df[valid_src_cols].to_excel(writer, sheet_name="384_Source_Prep", index=False)
-                    if not well_conc_summary_tab4.empty:
-                        well_conc_summary_tab4.to_excel(writer, sheet_name="Well_Conc_Summary", index=False)
-                buf_rsrc.seek(0)
+                t4_src_sheets = [("384_Source_Prep", reconciled_df[valid_src_cols])]
+                if not well_conc_summary_tab4.empty:
+                    t4_src_sheets.append(("Well_Conc_Summary", well_conc_summary_tab4))
+                rsrc_xlsx_bytes = build_excel_bytes(tuple(t4_src_sheets))
                 rc_col1.download_button(
                     label="1. Reconciled Source Prep Workbook (.xlsx)",
-                    data=buf_rsrc,
+                    data=rsrc_xlsx_bytes,
                     file_name="reconciled_source_prep_manifest.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="t4_dl_src",
+                    **DOWNLOAD_BTN_EXTRA_KWARGS
                 )
                 
                 asy_excel_cols = [
@@ -1856,18 +1960,18 @@ with tab4:
                     'Stock_Conc_1536_uM', 'Actual_Pool_Conc_384_uM', 'Actual_Assay_Conc_96_uM', 'Fold_vs_Baseline', 'Conc_Status', 'Ionization_Mode'
                 ]
                 valid_asy_cols = [c for c in asy_excel_cols if c in reconciled_df.columns]
-                buf_rasy = io.BytesIO()
-                with pd.ExcelWriter(buf_rasy, engine='openpyxl') as writer:
-                    reconciled_df[valid_asy_cols].to_excel(writer, sheet_name="96_Assay_Run", index=False)
-                    if not well_conc_summary_tab4.empty:
-                        well_conc_summary_tab4.to_excel(writer, sheet_name="Well_Conc_Summary", index=False)
-                buf_rasy.seek(0)
+                t4_asy_sheets = [("96_Assay_Run", reconciled_df[valid_asy_cols])]
+                if not well_conc_summary_tab4.empty:
+                    t4_asy_sheets.append(("Well_Conc_Summary", well_conc_summary_tab4))
+                rasy_xlsx_bytes = build_excel_bytes(tuple(t4_asy_sheets))
                 rc_col2.download_button(
                     label="2. Reconciled Assay Run Manifest (.xlsx)",
-                    data=buf_rasy,
+                    data=rasy_xlsx_bytes,
                     file_name="reconciled_assay_run_manifest.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="t4_dl_asy",
+                    **DOWNLOAD_BTN_EXTRA_KWARGS
                 )
                 
                 html_reconciled_payload = generate_dual_interactive_html(df=reconciled_df, target_pool_max=designated_max)
@@ -1876,7 +1980,9 @@ with tab4:
                     data=html_reconciled_payload,
                     file_name="reconciled_campaign_map.html",
                     mime="text/html",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="t4_dl_html",
+                    **DOWNLOAD_BTN_EXTRA_KWARGS
                 )
                 
                 echo_reconciled_pick = reconciled_df[[
@@ -1891,7 +1997,9 @@ with tab4:
                     data=buf_rpick.getvalue(),
                     file_name="reconciled_echo_assay_picklist.csv",
                     mime="text/csv",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="t4_dl_echo",
+                    **DOWNLOAD_BTN_EXTRA_KWARGS
                 )
 
                 st.markdown("### Reconciled Data Matrix Preview")
@@ -1980,12 +2088,13 @@ with tab5:
 
     if t5_manifest_up is not None and t5_coma_ups:
         try:
-            # 1. Load existing Source Prep Manifest
-            if t5_manifest_up.name.lower().endswith('.csv'):
-                t5_df = pd.read_csv(t5_manifest_up)
-            else:
-                t5_df = pd.read_excel(t5_manifest_up)
-            t5_df.columns = [str(c).strip() for c in t5_df.columns]
+            with st.spinner("Parsing uploaded manifests and matching 1536 stock concentrations..."):
+                manifest_bytes = t5_manifest_up.getvalue()
+                if t5_manifest_up.name.lower().endswith('.csv'):
+                    t5_df = pd.read_csv(io.BytesIO(manifest_bytes))
+                else:
+                    t5_df = pd.read_excel(io.BytesIO(manifest_bytes))
+                t5_df.columns = [str(c).strip() for c in t5_df.columns]
 
             if 'Source_Plate_384' not in t5_df.columns or 'Source_Well_384' not in t5_df.columns or 'NCGC_ID' not in t5_df.columns:
                 st.error("**Wrong File in Box 1:** Upload your **Source Prep Workbook (.xlsx)** from Tab 1 (`Source_Plate_384`, `Source_Well_384`, `NCGC_ID`).")
@@ -1995,42 +2104,10 @@ with tab5:
             t5_df['norm_src_well'] = t5_df['Source_Well_384'].apply(normalize_well_id)
             t5_df['norm_base_id'] = t5_df['NCGC_ID'].astype(str).str.strip().apply(lambda x: x.split('-')[0])
 
-            # 2. Parse all CoMa Tools file(s) -> (barcode_key, norm_well_1536) lookup
-            coma_lookup = {}
-            coma_rows_loaded = 0
-            for cf in t5_coma_ups:
-                if cf.name.lower().endswith('.csv'):
-                    c_sheets = [(cf.name, pd.read_csv(cf))]
-                else:
-                    c_xls = pd.ExcelFile(cf)
-                    c_sheets = [(sn, pd.read_excel(c_xls, sheet_name=sn)) for sn in c_xls.sheet_names]
-
-                for sn, cdf in c_sheets:
-                    cols_up = {str(c).strip().upper(): c for c in cdf.columns}
-                    p_col = next((cols_up[k] for k in ['PLATE BARCODE', 'PLATE_BARCODE', 'PLATE_1536', 'PLATE NAME', 'PLATE_NAME', 'BARCODE', 'PLATE'] if k in cols_up), None)
-                    w_col = next((cols_up[k] for k in ['WELL', 'WELL_1536', 'WELL ID', 'WELL_ID', 'COORD', 'COORDINATE'] if k in cols_up), None)
-                    id_col = next((cols_up[k] for k in ['SAMPLE ID', 'SAMPLE_ID', 'NCGC_ID', 'NCGC ID', 'COMPOUND_ID'] if k in cols_up), None)
-                    conc_col = next((cols_up[k] for k in ['CONCENTRATION (UM)', 'CONCENTRATION (ΜM)', 'CONCENTRATION_UM', 'CONC (UM)', 'CONC_UM', 'CONCENTRATION'] if k in cols_up), None)
-
-                    if not (p_col and w_col and conc_col):
-                        continue
-
-                    for _, r in cdf.iterrows():
-                        if pd.isna(r[p_col]) or pd.isna(r[w_col]):
-                            continue
-                        b_key = extract_plate_barcode(r[p_col])
-                        w_norm = normalize_well_id(r[w_col])
-                        full_id_val = str(r[id_col]).strip() if (id_col and pd.notna(r[id_col])) else ""
-                        base_id_val = full_id_val.split('-')[0] if full_id_val else ""
-                        conc_val = pd.to_numeric(r[conc_col], errors='coerce')
-                        coma_lookup[(b_key, w_norm)] = {
-                            'Plate_Barcode': str(r[p_col]).strip(),
-                            'Well_1536': w_norm,
-                            'Dispensed_Lot_ID': full_id_val,
-                            'Base_ID': base_id_val,
-                            'Stock_Conc_1536_uM': float(conc_val) if pd.notna(conc_val) else None
-                        }
-                        coma_rows_loaded += 1
+            # 2. Cached CoMa Tools parsing -> (barcode_key, norm_well_1536) lookup
+            with st.spinner("Indexing CoMa Tools stock concentrations..."):
+                coma_blobs = tuple((cf.name, cf.getvalue()) for cf in t5_coma_ups)
+                coma_lookup, coma_rows_loaded = parse_coma_lookup_cached(coma_blobs)
 
             if not coma_lookup:
                 st.error("Could not find `Plate Barcode`, `Well`, and `Concentration (uM)` columns in the uploaded CoMa Tools file(s).")
@@ -2049,35 +2126,9 @@ with tab5:
             picklist_rows_loaded = 0
 
             if t5_picklist_ups:
-                bridge_map = {}
-                for pf in t5_picklist_ups:
-                    pdf = pd.read_csv(pf) if pf.name.lower().endswith('.csv') else pd.read_excel(pf)
-                    pdf.columns = [str(c).strip() for c in pdf.columns]
-                    sp_c = next((c for c in pdf.columns if 'SOURCE' in c.upper() and 'PLATE' in c.upper()), None)
-                    sw_c = next((c for c in pdf.columns if 'SOURCE' in c.upper() and 'WELL' in c.upper()), None)
-                    dp_c = next((c for c in pdf.columns if 'DEST' in c.upper() and 'PLATE' in c.upper()), None)
-                    dw_c = next((c for c in pdf.columns if 'DEST' in c.upper() and 'WELL' in c.upper()), None)
-                    if not (sp_c and sw_c and dp_c and dw_c):
-                        continue
-
-                    for _, r in pdf.iterrows():
-                        if pd.isna(r[sp_c]) or pd.isna(r[sw_c]) or pd.isna(r[dp_c]) or pd.isna(r[dw_c]):
-                            continue
-                        picklist_rows_loaded += 1
-                        sp_raw = str(r[sp_c]).strip()
-                        b_key = extract_plate_barcode(sp_raw)
-                        sw_norm = normalize_well_id(r[sw_c])
-                        dp_norm = str(r[dp_c]).strip()
-                        dw_norm = normalize_well_id(r[dw_c])
-
-                        hit = coma_lookup.get((b_key, sw_norm))
-                        if hit and hit['Base_ID']:
-                            bridge_map[(dp_norm, dw_norm, hit['Base_ID'])] = {
-                                'Plate_1536': sp_raw,
-                                'Well_1536': sw_norm,
-                                'Dispensed_Lot_ID': hit['Dispensed_Lot_ID'],
-                                'Stock_Conc_1536_uM': hit['Stock_Conc_1536_uM']
-                            }
+                with st.spinner("Bridging 1536 ➔ 384 consolidation picklist(s)..."):
+                    picklist_blobs = tuple((pf.name, pf.getvalue()) for pf in t5_picklist_ups)
+                    bridge_map, picklist_rows_loaded = parse_picklists_bridge_cached(picklist_blobs, coma_lookup)
 
                 for _, r in t5_df.iterrows():
                     hit = bridge_map.get((r['norm_src_plt'], r['norm_src_well'], r['norm_base_id']))
@@ -2254,65 +2305,70 @@ with tab5:
                 'Ionization_Mode', 'SMILES'
             ]
             valid_src_t5 = [c for c in src_cols_t5 if c in t5_df.columns]
-            buf_t5_src = io.BytesIO()
-            with pd.ExcelWriter(buf_t5_src, engine='openpyxl') as writer:
-                t5_df[valid_src_t5].to_excel(writer, sheet_name="384_Source_Prep", index=False)
+            with st.spinner("Building Excel workbooks and interactive HTML map (cached for instant downloads)..."):
+                t5_src_sheets = [("384_Source_Prep", t5_df[valid_src_t5])]
                 if not well_conc_summary_t5.empty:
-                    well_conc_summary_t5.to_excel(writer, sheet_name="Well_Conc_Summary", index=False)
-            buf_t5_src.seek(0)
+                    t5_src_sheets.append(("Well_Conc_Summary", well_conc_summary_t5))
+                t5_src_xlsx_bytes = build_excel_bytes(tuple(t5_src_sheets))
+
+                asy_cols_t5 = [
+                    'Assay_Plate_96', 'Assay_Well_96', 'Pool_Status', 'Designated_Pool_Size', 'Actual_Pool_Size',
+                    'Source_Plate_384', 'Source_Well_384', 'NCGC_ID', 'Dispensed_Lot_ID', 'Plate_1536', 'Well_1536',
+                    'Exact_Mass', 'Target_m_z', 'Assay_Total_Volume_µL', 'Assay_Target_Conc_µM', 'Echo_Transfer_Volume_nL',
+                    'Stock_Conc_1536_uM', 'Actual_Pool_Conc_384_uM', 'Actual_Assay_Conc_96_uM', 'Fold_vs_Baseline', 'Conc_Status',
+                    'Ionization_Mode'
+                ]
+                valid_asy_t5 = [c for c in asy_cols_t5 if c in t5_df.columns]
+                t5_asy_sheets = [("96_Assay_Run", t5_df[valid_asy_t5])]
+                if not well_conc_summary_t5.empty:
+                    t5_asy_sheets.append(("Well_Conc_Summary", well_conc_summary_t5))
+                t5_asy_xlsx_bytes = build_excel_bytes(tuple(t5_asy_sheets))
+
+                html_t5_payload = generate_dual_interactive_html(df=t5_df, target_pool_max=designated_max_t5)
+
+                off_base_df_t5 = t5_df[t5_df['Conc_Status'] != 'BASELINE'][valid_asy_t5].sort_values(
+                    by=['Actual_Pool_Conc_384_uM', 'Source_Plate_384', 'Source_Well_384'],
+                    ascending=[True, True, True],
+                    na_position='first'
+                )
+                t5_off_csv = off_base_df_t5.to_csv(index=False)
+
             dl5_1.download_button(
                 label="1. Conc-Reconciled Source Prep (.xlsx)",
-                data=buf_t5_src,
+                data=t5_src_xlsx_bytes,
                 file_name=f"{out_pfx_t5}_conc_reconciled_source_prep.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 type="primary",
-                use_container_width=True
+                use_container_width=True,
+                key="t5_dl_src",
+                **DOWNLOAD_BTN_EXTRA_KWARGS
             )
-
-            asy_cols_t5 = [
-                'Assay_Plate_96', 'Assay_Well_96', 'Pool_Status', 'Designated_Pool_Size', 'Actual_Pool_Size',
-                'Source_Plate_384', 'Source_Well_384', 'NCGC_ID', 'Dispensed_Lot_ID', 'Plate_1536', 'Well_1536',
-                'Exact_Mass', 'Target_m_z', 'Assay_Total_Volume_µL', 'Assay_Target_Conc_µM', 'Echo_Transfer_Volume_nL',
-                'Stock_Conc_1536_uM', 'Actual_Pool_Conc_384_uM', 'Actual_Assay_Conc_96_uM', 'Fold_vs_Baseline', 'Conc_Status',
-                'Ionization_Mode'
-            ]
-            valid_asy_t5 = [c for c in asy_cols_t5 if c in t5_df.columns]
-            buf_t5_asy = io.BytesIO()
-            with pd.ExcelWriter(buf_t5_asy, engine='openpyxl') as writer:
-                t5_df[valid_asy_t5].to_excel(writer, sheet_name="96_Assay_Run", index=False)
-                if not well_conc_summary_t5.empty:
-                    well_conc_summary_t5.to_excel(writer, sheet_name="Well_Conc_Summary", index=False)
-            buf_t5_asy.seek(0)
             dl5_2.download_button(
                 label="2. Conc-Reconciled Assay Run (.xlsx)",
-                data=buf_t5_asy,
+                data=t5_asy_xlsx_bytes,
                 file_name=f"{out_pfx_t5}_conc_reconciled_assay_run.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True
+                use_container_width=True,
+                key="t5_dl_asy",
+                **DOWNLOAD_BTN_EXTRA_KWARGS
             )
-
-            html_t5_payload = generate_dual_interactive_html(df=t5_df, target_pool_max=designated_max_t5)
             dl5_3.download_button(
                 label="3. Updated Campaign Browser Map (.html)",
                 data=html_t5_payload,
                 file_name=f"{out_pfx_t5}_conc_reconciled_campaign_map.html",
                 mime="text/html",
-                use_container_width=True
+                use_container_width=True,
+                key="t5_dl_html",
+                **DOWNLOAD_BTN_EXTRA_KWARGS
             )
-
-            off_base_df_t5 = t5_df[t5_df['Conc_Status'] != 'BASELINE'][valid_asy_t5].sort_values(
-                by=['Actual_Pool_Conc_384_uM', 'Source_Plate_384', 'Source_Well_384'],
-                ascending=[True, True, True],
-                na_position='first'
-            )
-            buf_t5_off = io.StringIO()
-            off_base_df_t5.to_csv(buf_t5_off, index=False)
             dl5_4.download_button(
                 label=f"4. Off-Baseline Compounds ({len(off_base_df_t5):,}) (.csv)",
-                data=buf_t5_off.getvalue(),
+                data=t5_off_csv,
                 file_name=f"{out_pfx_t5}_off_baseline_compounds_audit.csv",
                 mime="text/csv",
-                use_container_width=True
+                use_container_width=True,
+                key="t5_dl_off",
+                **DOWNLOAD_BTN_EXTRA_KWARGS
             )
 
             st.markdown("### Concentration-Reconciled Matrix Preview")
