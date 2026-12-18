@@ -321,6 +321,7 @@ with tab1:
         "Created by Colin Gordy for use in the development of a semi-automated, small-molecule "
         "binders discovery assay utilizing HRMS. Compiles library entries into consolidated 384-well acoustic "
         "source pools, tracks volume normalization, and maps nanoliter transfers to 96-well target plates."
+        "This tool has taken me months to develop and refine, so please be respectful and do not redistribute or repurpose without permission. Report any bugs or feature requests to **colin.gordy2003@gmail.com**"
     )
 
     plate_prefix = st.text_input(
@@ -772,13 +773,20 @@ with tab1:
                     source_map['match_id'] = source_map['NCGC_ID'].astype(str).str.strip().apply(lambda x: x.split('-')[0])
                     consolidation_df = pd.merge(source_map, inv_df_ready, on='match_id', how='inner')
                     
+                    # Save 1536 source plate/well coordinates onto source_map for exact Tab 4 reconciliation
+                    origin_lookup = inv_df_ready.set_index('match_id')[[expected_plt_col, expected_wel_col]]
+                    source_map['Plate_1536'] = source_map['match_id'].map(origin_lookup[expected_plt_col]).fillna("")
+                    source_map['Well_1536'] = source_map['match_id'].map(origin_lookup[expected_wel_col]).fillna("")
+                    
                     if not consolidation_df.empty:
+                        sample_id_col_pick = 'full_id_clean' if 'full_id_clean' in consolidation_df.columns else 'NCGC_ID'
                         picklist_1536_to_384 = consolidation_df[[
                             expected_plt_col, expected_wel_col, 'Source_Plate_384', 'Source_Well_384'
                         ]].copy()
                         picklist_1536_to_384['Transfer Volume'] = vol_per_comp
+                        picklist_1536_to_384['Sample ID'] = consolidation_df[sample_id_col_pick].astype(str).str.strip()
                         picklist_1536_to_384.columns = [
-                            'Source Plate Name', 'Source Well', 'Destination Plate Name', 'Destination Well', 'Transfer Volume'
+                            'Source Plate Name', 'Source Well', 'Destination Plate Name', 'Destination Well', 'Transfer Volume', 'Sample ID'
                         ]
                         
                         picklist_1536_to_384 = picklist_1536_to_384.drop_duplicates().reset_index(drop=True)
@@ -791,7 +799,7 @@ with tab1:
                         picklist_1536_to_384.to_csv(buf_up, index=False)
                         csv_up = buf_up.getvalue()
                         
-                        st.success(f"**1536 ➔ 384 Consolidation Picklist Generated!** Matched {len(consolidation_df)} compound locations.")
+                        st.success(f"**1536 ➔ 384 Consolidation Picklist Generated!** Matched {len(consolidation_df)} compound locations (includes `Sample ID` for exact post-run reconciliation).")
                         st.download_button(
                             label="0. Download 1536 ➔ 384 Consolidation Picklist (.csv)",
                             data=csv_up,
@@ -806,6 +814,8 @@ with tab1:
                     'Source_Plate_384', 'Source_Well_384', 'Assay_Plate_96', 'Assay_Well_96', 'Well_Sub_Index', 'Compounds_In_Pool', 'Backflush_Required',
                     'NCGC_ID', 'Exact_Mass', 'Target_m_z', 'Min_Δm/z_In_Well', 'DMSO_Backflush_Volume_nL', 'Total_Well_Fluid_Vol_nL', 'Echo_Transfer_Volume_nL', 'Ionization_Mode', 'SMILES'
                 ]
+                if 'Plate_1536' in source_map.columns and 'Well_1536' in source_map.columns:
+                    src_excel_cols = src_excel_cols[:8] + ['Plate_1536', 'Well_1536'] + src_excel_cols[8:]
                 buf_src = io.BytesIO()
                 with pd.ExcelWriter(buf_src, engine='openpyxl') as writer:
                     source_map[src_excel_cols].to_excel(writer, sheet_name="384_Source_Prep", index=False)
@@ -1234,15 +1244,15 @@ with tab3:
             st.error(f"Error parsing survey file: {ex}")
 
 # ==========================================
-# TAB 4: POST-RUN ECHO EXCEPTION RECONCILER (FULL SIDEBAR PARAMETER BINDING)
+# TAB 4: POST-RUN ECHO EXCEPTION RECONCILER (MULTI-PLATE & EXACT COMPOUND MATCHING)
 # ==========================================
 with tab4:
     st.subheader("Post-Run Echo Exception Reconciler & Asset Generator")
-    st.write("Upload an Echo Exception/Transfer Report alongside your Source Prep Manifest to recalculate DMSO back-flushes, update campaign manifests, and re-render your interactive HTML map.")
+    st.write("Upload your **Source Prep Workbook (.xlsx)** from Tab 1 alongside an **Echo Exception Report (.csv/.xlsx)** to remove failed transfers, recalculate DMSO back-flushes, update campaign manifests, and re-render your interactive HTML map.")
 
     col_r1, col_r2, col_r3 = st.columns(3)
     with col_r1:
-        manifest_up = st.file_uploader("1. Upload Source Prep Manifest (.xlsx or .csv)", type=["xlsx", "csv"], key="m_up")
+        manifest_up = st.file_uploader("1. Upload Source Prep Manifest (.xlsx or .csv)", type=["xlsx", "csv"], key="m_up", help="Upload '1. Download Source Prep Workbook (.xlsx)' from Tab 1 (NOT the 1536➔384 picklist CSV).")
     with col_r2:
         report_up = st.file_uploader("2. Upload Echo Exception Report (.csv or .xlsx)", type=["csv", "xlsx"], key="r_up")
     with col_r3:
@@ -1258,7 +1268,7 @@ with tab4:
     def normalize_well(well_str):
         if pd.isna(well_str): return ""
         s = str(well_str).strip()
-        m = re.match(r"^([A-Za-z]+)(\d+)$", s)
+        m = re.match(r"^([A-Za-z]+)\s*0*(\d+)$", s)
         if m:
             row, col = m.groups()
             return f"{row.upper()}{int(col):02d}"
@@ -1276,36 +1286,124 @@ with tab4:
             else: 
                 exc_df = pd.read_excel(report_up)
 
+            orig_df.columns = [str(c).strip() for c in orig_df.columns]
             exc_df.columns = [str(c).strip() for c in exc_df.columns]
+
+            if 'Source_Well_384' not in orig_df.columns or 'Source_Plate_384' not in orig_df.columns:
+                st.error("**Wrong File in Box 1:** Upload your **Source Prep Workbook (.xlsx)** from Tab 1 (`1. Download Source Prep Workbook`), which contains `Source_Plate_384` and `Source_Well_384` — not the 1536 ➔ 384 Consolidation Picklist CSV.")
+                st.stop()
+
+            # Filter out 'Not processed' rows (from paused or split runs) if Transfer Status column is present
+            status_col = next((c for c in exc_df.columns if 'TRANSFER' in c.upper() and 'STATUS' in c.upper()), None)
+            if status_col:
+                not_proc_mask = exc_df[status_col].astype(str).str.strip().str.lower() == 'not processed'
+                n_not_proc = int(not_proc_mask.sum())
+                if n_not_proc > 0:
+                    st.info(f"Detected **{n_not_proc:,}** `'Not processed'` row(s) in the Echo Exception Report (typically from pausing or splitting a run across multiple batches).")
+                    exclude_not_proc = st.checkbox(
+                        f"Ignore `'Not processed'` rows (exclude {n_not_proc:,} deferred transfers and reconcile only real dispense failures)",
+                        value=True,
+                        key="tab4_ignore_not_processed"
+                    )
+                    if exclude_not_proc:
+                        exc_df = exc_df[~not_proc_mask].reset_index(drop=True)
+
+            if exc_df.empty:
+                st.success("**0 Actual Dispense Failures Found!** Every processed transfer succeeded — your original Tab 1 manifests, HTML map, and picklists are already 100% accurate and require no reconciliation.")
+                st.stop()
+
             dest_well_col = next((c for c in exc_df.columns if 'DEST' in c.upper() and 'WELL' in c.upper()), None)
+            dest_plate_col = next((c for c in exc_df.columns if 'DEST' in c.upper() and 'PLATE' in c.upper() and 'NAME' in c.upper()), None)
+            if not dest_plate_col:
+                dest_plate_col = next((c for c in exc_df.columns if 'DEST' in c.upper() and 'PLATE' in c.upper() and 'TYPE' not in c.upper() and 'BARCODE' not in c.upper()), None)
+            src_plate_exc_col = next((c for c in exc_df.columns if 'SOURCE' in c.upper() and 'PLATE' in c.upper() and 'NAME' in c.upper()), None)
+            src_well_exc_col = next((c for c in exc_df.columns if 'SOURCE' in c.upper() and 'WELL' in c.upper()), None)
+            sample_id_exc_col = next((c for c in exc_df.columns if c.upper() in ['SAMPLE ID', 'SAMPLE_ID', 'NCGC_ID', 'NCGC ID']), None)
             
             if dest_well_col:
+                orig_df['norm_source_plate'] = orig_df['Source_Plate_384'].astype(str).str.strip()
                 orig_df['norm_source_well'] = orig_df['Source_Well_384'].apply(normalize_well)
+                orig_df['norm_base_id'] = orig_df['NCGC_ID'].astype(str).str.strip().apply(lambda x: x.split('-')[0])
+                has_1536_origin = ('Plate_1536' in orig_df.columns and 'Well_1536' in orig_df.columns)
+                if has_1536_origin:
+                    orig_df['norm_plate_1536'] = orig_df['Plate_1536'].astype(str).str.strip()
+                    orig_df['norm_well_1536'] = orig_df['Well_1536'].apply(normalize_well)
+
+                default_src_plate = orig_df['norm_source_plate'].iloc[0]
+                exc_df['norm_dest_plate'] = exc_df[dest_plate_col].astype(str).str.strip() if dest_plate_col else default_src_plate
                 exc_df['norm_dest_well'] = exc_df[dest_well_col].apply(normalize_well)
                 
-                # Identify specific failed compound entries
-                failed_transfers = []
-                for idx, row in exc_df.iterrows():
-                    dw = normalize_well(row[dest_well_col])
-                    sid = str(row['Sample ID']).split('-')[0] if 'Sample ID' in row and pd.notna(row['Sample ID']) else None
-                    failed_transfers.append({'dest_well': dw, 'sample_id': sid})
+                # Match every failed transfer strictly within its (Destination Plate, Destination Well) pair
+                rows_to_drop = set()
+                matched_by_sid = 0
+                matched_by_origin = 0
+                matched_by_fallback = 0
+                fallback_wells = []
+                unmatched_exceptions = 0
+                failed_counts_by_plate_well = {}
                 
-                failed_counts_by_well = exc_df['norm_dest_well'].value_counts().to_dict()
-                
-                rows_to_drop = []
-                for ft in failed_transfers:
-                    dw = ft['dest_well']
-                    sid = ft['sample_id']
-                    matches = orig_df[orig_df['norm_source_well'] == dw]
-                    if sid and sid != 'nan' and sid != 'None':
-                        sid_matches = matches[matches['NCGC_ID'].astype(str).str.contains(sid)]
-                        if not sid_matches.empty:
-                            rows_to_drop.extend(sid_matches.index.tolist())
-                            continue
-                    if not matches.empty:
-                        rows_to_drop.append(matches.index[0])
+                for _, row in exc_df.iterrows():
+                    dp = row['norm_dest_plate']
+                    dw = row['norm_dest_well']
+                    sid_raw = row[sample_id_exc_col] if (sample_id_exc_col and pd.notna(row[sample_id_exc_col])) else None
+                    sid = str(sid_raw).strip().split('-')[0] if (sid_raw is not None and str(sid_raw).strip() and str(sid_raw).strip().lower() not in ('nan', 'none')) else None
+                    sp_1536 = str(row[src_plate_exc_col]).strip() if (src_plate_exc_col and pd.notna(row[src_plate_exc_col])) else None
+                    sw_1536 = normalize_well(row[src_well_exc_col]) if (src_well_exc_col and pd.notna(row[src_well_exc_col])) else None
+
+                    # Scope strictly to the matching 384-well plate + well (prevents multi-plate collisions!)
+                    if dest_plate_col and dp in orig_df['norm_source_plate'].values:
+                        pool_matches = orig_df[(orig_df['norm_source_plate'] == dp) & (orig_df['norm_source_well'] == dw)]
+                        resolved_plate = dp
+                    else:
+                        pool_matches = orig_df[orig_df['norm_source_well'] == dw]
+                        resolved_plate = pool_matches['norm_source_plate'].iloc[0] if not pool_matches.empty else dp
+
+                    # Exclude rows already dropped by an earlier exception in the same well
+                    available_matches = pool_matches[~pool_matches.index.isin(rows_to_drop)]
+                    if available_matches.empty:
+                        unmatched_exceptions += 1
+                        continue
+
+                    # Priority 1: Exact match via Sample ID
+                    chosen_idx = None
+                    if sid:
+                        sid_hits = available_matches[available_matches['norm_base_id'] == sid]
+                        if not sid_hits.empty:
+                            chosen_idx = sid_hits.index[0]
+                            matched_by_sid += 1
+
+                    # Priority 2: Exact match via 1536 Source Plate + Source Well (when Sample ID is blank)
+                    if chosen_idx is None and has_1536_origin and sp_1536 and sw_1536:
+                        origin_hits = available_matches[
+                            (available_matches['norm_plate_1536'] == sp_1536) &
+                            (available_matches['norm_well_1536'] == sw_1536)
+                        ]
+                        if not origin_hits.empty:
+                            chosen_idx = origin_hits.index[0]
+                            matched_by_origin += 1
+
+                    # Priority 3: Positional fallback within the exact (Plate, Well) — never repeats an already-dropped row
+                    if chosen_idx is None:
+                        chosen_idx = available_matches.index[0]
+                        matched_by_fallback += 1
+                        fallback_wells.append(f"{resolved_plate} {dw}")
+
+                    rows_to_drop.add(chosen_idx)
+                    key_pw = (resolved_plate, dw)
+                    failed_counts_by_plate_well[key_pw] = failed_counts_by_plate_well.get(key_pw, 0) + 1
+
+                if matched_by_fallback > 0:
+                    st.warning(
+                        f"**Blank `Sample ID` Warning ({matched_by_fallback} transfer(s)):** Your Echo Exception Report did not contain `Sample ID` values (and your Source Prep Manifest lacked `Plate_1536`/`Well_1536` columns) for: "
+                        f"`{', '.join(sorted(set(fallback_wells))[:10])}{'...' if len(set(fallback_wells)) > 10 else ''}`. "
+                        f"DMSO back-flush volumes are 100% accurate, but the specific compound removed inside those pool(s) was chosen positionally. Re-generate future picklists in Tab 1 so `Sample ID` is passed directly to the Echo."
+                    )
+                else:
+                    st.success(f"**Exact Compound Matching Verified:** Matched **{matched_by_sid}** failure(s) via `Sample ID` and **{matched_by_origin}** via 1536 source well coordinates across exact `(Plate, Well)` pairs.")
+                if unmatched_exceptions > 0:
+                    st.warning(f"Note: **{unmatched_exceptions}** exception row(s) did not match any remaining compound in the uploaded Source Prep Manifest.")
                         
-                reconciled_df = orig_df.drop(index=list(set(rows_to_drop))).reset_index(drop=True)
+                reconciled_df = orig_df.drop(index=list(rows_to_drop)).reset_index(drop=True)
                 
                 # RECOVERY STEP 1: If optional SDF file is uploaded, restore SMILES strings!
                 if sdf_up_recon is not None:
@@ -1376,7 +1474,7 @@ with tab4:
                     else:
                         reconciled_df['Ionization_Mode'] = 'positive'
 
-                # Recalculate pool sizes and fluidics
+                # Recalculate pool sizes and fluidics per (Source_Plate_384, Source_Well_384)
                 target_total_nl = target_source_vol_ul * 1000.0
                 pool_counts = reconciled_df.groupby(['Source_Plate_384', 'norm_source_well']).size().reset_index(name='Actual_Pool_Count')
                 
@@ -1393,11 +1491,12 @@ with tab4:
                     lambda r: "COMPLETE" if r['Actual_Pool_Count'] == designated_max else f"⚠️ INCOMPLETE ({r['Actual_Pool_Count']}/{designated_max})", axis=1
                 )
                 
-                skewed_pools = len(failed_counts_by_well)
+                skewed_pools = len(failed_counts_by_plate_well)
+                total_recon_pools = len(reconciled_df[['Source_Plate_384', 'Source_Well_384']].drop_duplicates())
 
                 rm1, rm2, rm3 = st.columns(3)
-                rm1.metric("Total 384 Pools Evaluated", len(reconciled_df['Source_Well_384'].unique()))
-                rm2.metric("Total Failed Echo Transfers", len(exc_df))
+                rm1.metric("Total 384 Pools Evaluated", total_recon_pools)
+                rm2.metric("Failed Echo Transfers Reconciled", len(rows_to_drop))
                 rm3.metric("384 Wells Requiring Corrected Back-flush", skewed_pools)
 
                 st.markdown("### 1. Download Reconciled Back-flush Picklists")
@@ -1416,9 +1515,8 @@ with tab4:
 
                 with p_col2:
                     topup_rows = []
-                    for dw, f_cnt in failed_counts_by_well.items():
+                    for (plt, dw), f_cnt in sorted(failed_counts_by_plate_well.items()):
                         delta_nl = f_cnt * vol_per_comp
-                        plt = orig_df[orig_df['norm_source_well'] == dw]['Source_Plate_384'].iloc[0] if not orig_df[orig_df['norm_source_well'] == dw].empty else 'ASMS_NPC_SRC_PLT_1'
                         topup_rows.append({
                             'Source Plate Name': 'DMSO_SOURCE',
                             'Source Well': 'A01',
@@ -1436,7 +1534,7 @@ with tab4:
 
                 src_excel_cols = [
                     'Source_Plate_384', 'Source_Well_384', 'Assay_Plate_96', 'Assay_Well_96', 'Well_Sub_Index', 'Compounds_In_Pool', 'Backflush_Required',
-                    'NCGC_ID', 'Exact_Mass', 'Target_m_z', 'Min_Δm/z_In_Well', 'DMSO_Backflush_Volume_nL', 'Total_Well_Fluid_Vol_nL', 'Echo_Transfer_Volume_nL', 'Ionization_Mode', 'SMILES'
+                    'NCGC_ID', 'Plate_1536', 'Well_1536', 'Exact_Mass', 'Target_m_z', 'Min_Δm/z_In_Well', 'DMSO_Backflush_Volume_nL', 'Total_Well_Fluid_Vol_nL', 'Echo_Transfer_Volume_nL', 'Ionization_Mode', 'SMILES'
                 ]
                 valid_src_cols = [c for c in src_excel_cols if c in reconciled_df.columns]
                 buf_rsrc = io.BytesIO()
