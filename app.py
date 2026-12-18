@@ -9,9 +9,9 @@ import math
 import json
 import re
 
-st.set_page_config(page_title="ASMS Pooling Panels", page_icon="⚜", layout="wide")
+st.set_page_config(page_title="ASMS Pooling Engine", page_icon="⚜", layout="wide")
 
-st.title("ASMS Project Compound Pooling Panels")
+st.title("ASMS Project Compound Pooling Engine")
 
 # Top Navigation Tabs
 tab1, tab2, tab3, tab4 = st.tabs([
