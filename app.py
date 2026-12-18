@@ -325,6 +325,8 @@ with tab1:
     st.caption(
         "Created by **Colin Gordy** (NCATS) · "
         "Bugs & feature requests: [colin.gordy@nih.gov](mailto:colin.gordy@nih.gov) · "
+        "GitHub: [colinrgordy](https://github.com/colinrgordy) · "
+        "LinkedIn: [Colin Gordy](https://www.linkedin.com/in/colin-gordy-32031b267/?lipi=urn%3Ali%3Apage%3Ad_flagship3_profile_view_base_contact_details%3BeQKXw72rQ2OWYloN7x7RHQ%3D%3D) · "
         "© 2026 Colin Gordy, NCATS"
     )
     with st.expander("Usage Notice, Disclaimer & License", expanded=False):
