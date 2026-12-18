@@ -333,8 +333,8 @@ with tab1:
             "please be respectful and do not redistribute or repurpose it without permission and/or proper attribution.\n\n"
             "**Disclaimer:** Provided as-is without warranty or guarantee of any kind. "
             "Users are responsible for validating all outputs and maintaining proper laboratory practices.\n\n"
-            "**License:** Copyright © 2026 Colin Gordy, NCATS. All rights reserved. "
-            "SPDX-License-Identifier: `GPL-3.0-or-later`."
+            "**License:** Copyright © 2026 Colin Gordy, NCATS. Licensed under GNU GPL v3 (GPL-3.0-or-later). "
+            "See [https://www.gnu.org/licenses/gpl-3.0.en.html](https://www.gnu.org/licenses/gpl-3.0.en.html) for details."
         )
 
     plate_prefix = st.text_input(
