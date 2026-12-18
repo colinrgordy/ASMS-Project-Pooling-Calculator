@@ -321,7 +321,7 @@ with tab1:
         "Created by Colin Gordy for use in the development of a semi-automated, small-molecule "
         "binders discovery assay utilizing HRMS. Compiles library entries into consolidated 384-well acoustic "
         "source pools, tracks volume normalization, and maps nanoliter transfers to 96-well target plates."
-        "This tool has taken me months to develop and refine, so please be respectful and do not redistribute or repurpose without permission. Report any bugs or feature requests to **colin.gordy@nih.gov**."
+        " This tool has taken me months to develop and refine, so please be respectful and do not redistribute or repurpose without permission. Report any bugs or feature requests to **colin.gordy@nih.gov**."
     )
 
     plate_prefix = st.text_input(
