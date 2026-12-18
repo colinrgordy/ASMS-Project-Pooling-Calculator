@@ -318,14 +318,24 @@ def generate_dual_interactive_html(df, target_pool_max):
 # ==========================================
 with tab1:
     st.markdown(
-        "Created by Colin Gordy for use in the development of a semi-automated, small-molecule "
-        "binders discovery assay utilizing HRMS. Compiles library entries into consolidated 384-well acoustic "
-        "source pools, tracks volume normalization, and maps nanoliter transfers to 96-well target plates. "
-        "This tool has taken me months to develop and refine, so please be respectful and do not redistribute or repurpose without permission. Report any bugs or feature requests to **colin.gordy@nih.gov**. "
-        "**Disclaimer:** This tool is provided as-is without warranty or guarantee of any kind. Users are responsible for validating results and ensuring proper laboratory practices. "
-        "Copyright (C) 2026 [Colin Gordy, NCATS]. All rights reserved. "
-        "SPDX-License-Identifier: GPL-3.0-or-later."
+        "Compiles compound libraries into consolidated 384-well acoustic source pools for semi-automated, "
+        "HRMS-based small-molecule binder discovery; automates volume normalization and maps nanoliter "
+        "transfers to 96-well assay plates."
     )
+    st.caption(
+        "Created by **Colin Gordy** (NCATS) · "
+        "Bugs & feature requests: [colin.gordy@nih.gov](mailto:colin.gordy@nih.gov) · "
+        "© 2026 Colin Gordy, NCATS"
+    )
+    with st.expander("Usage Notice, Disclaimer & License", expanded=False):
+        st.markdown(
+            "**Attribution & Use:** This tool represents months of development and refinement; "
+            "please be respectful and do not redistribute or repurpose it without permission.\n\n"
+            "**Disclaimer:** Provided as-is without warranty or guarantee of any kind. "
+            "Users are responsible for validating all outputs and maintaining proper laboratory practices.\n\n"
+            "**License:** Copyright © 2026 Colin Gordy, NCATS. All rights reserved. "
+            "SPDX-License-Identifier: `GPL-3.0-or-later`."
+        )
 
     plate_prefix = st.text_input(
         "Required: Plate Name Prefix", 
