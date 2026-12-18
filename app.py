@@ -875,39 +875,263 @@ with tab1:
                 st.error("SDF parsing returned an empty data array. Check property tagging fields.")
 
 # ==========================================
-# TAB 2: PLATE MAP UNPIVOTER (CORRECTED)
+# TAB 2: UNIVERSAL 1536 PLATE MAP FORMATTER (2D MATRIX + COMA TOOLS)
 # ==========================================
 with tab2:
-    st.subheader("Visual Plate Map Unpivoter")
-    st.write("Convert 2D visual grid Excel sheets (A–AF rows) into flat CSV manifests.")
+    st.subheader("Universal 1536 Plate Map Formatter (2D Matrix & CoMa Tools)")
+    st.write("Upload either **2D visual grid Excel sheets** (A–AF rows, like NPC) or **linearized CoMa Tools exports** (.xlsx/.csv). Format is auto-detected, wells are normalized (`A005` ➔ `A05`), stock concentrations are audited against your sidebar setting, and clean engine-ready CSV manifests are generated.")
 
-    uploaded_map_file = st.file_uploader("Upload Excel Plate Map (.xlsx)", type=["xlsx", "xls"], key="unpivoter_uploader")
+    uploaded_map_files = st.file_uploader(
+        "Upload Plate Map File(s) (.xlsx, .xls, .csv)", 
+        type=["xlsx", "xls", "csv"], 
+        accept_multiple_files=True,
+        key="unpivoter_uploader",
+        help="Upload a single multi-plate workbook or multiple individual CoMa Tools plate exports at once."
+    )
 
-    if uploaded_map_file is not None:
+    if uploaded_map_files:
         try:
-            xls_file = pd.ExcelFile(uploaded_map_file)
+            valid_1536_rows = {
+                'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P',
+                'Q','R','S','T','U','V','W','X','Y','Z','AA','AB','AC','AD','AE','AF'
+            }
+
+            def normalize_well_1536(well_val):
+                if pd.isna(well_val):
+                    return ""
+                s = str(well_val).strip()
+                m = re.match(r'^([A-Za-z]+)\s*0*(\d+)$', s)
+                if m:
+                    r_part, c_part = m.groups()
+                    return f"{r_part.upper()}{int(c_part):02d}"
+                return s.upper()
 
             all_records = []
-            for sheet_name in xls_file.sheet_names:
-                df_map = pd.read_excel(xls_file, sheet_name=sheet_name, header=None)
-                for r_idx in range(df_map.shape[0]):
-                    row_label = str(df_map.iloc[r_idx, 0]).strip()
-                    if not row_label or row_label.lower() == 'nan': continue
-                    
-                    for c_idx in range(1, df_map.shape[1]):
-                        val = df_map.iloc[r_idx, c_idx]
-                        if pd.notna(val) and str(val).strip().lower() != 'nan':
-                            well_id = f"{row_label}{c_idx:02d}"
-                            all_records.append({"NCGC_ID": str(val).strip(), "Plate_1536": sheet_name, "Well_1536": well_id})
-            
-            flat_df = pd.DataFrame(all_records)
-            
-            st.metric("Total Linearized Wells Extracted", len(flat_df))
-            st.dataframe(flat_df.head(20), use_container_width=True)
-            
-            buf = io.StringIO()
-            flat_df.to_csv(buf, index=False)
-            st.download_button("Download Linearized CSV Map", buf.getvalue(), "1536_master_map_flat.csv", "text/csv", type="primary")
+            detected_formats = set()
+
+            for up_file in uploaded_map_files:
+                fname = up_file.name
+                is_csv = fname.lower().endswith('.csv')
+
+                if is_csv:
+                    sheet_items = [(os.path.splitext(fname)[0], pd.read_csv(up_file))]
+                    xls_obj = None
+                else:
+                    xls_obj = pd.ExcelFile(up_file)
+                    sheet_items = [(sn, pd.read_excel(xls_obj, sheet_name=sn)) for sn in xls_obj.sheet_names]
+
+                file_had_linear = False
+                for sheet_name, df_hdr in sheet_items:
+                    cols_upper = {str(c).strip().upper(): c for c in df_hdr.columns}
+                    id_col = next((cols_upper[k] for k in ['SAMPLE ID', 'SAMPLE_ID', 'NCGC_ID', 'NCGC ID', 'COMPOUND_ID', 'COMPOUND ID'] if k in cols_upper), None)
+                    well_col = next((cols_upper[k] for k in ['WELL', 'WELL_1536', 'WELL ID', 'WELL_ID', 'COORD', 'COORDINATE'] if k in cols_upper), None)
+                    plate_col = next((cols_upper[k] for k in ['PLATE BARCODE', 'PLATE_BARCODE', 'PLATE_1536', 'PLATE NAME', 'PLATE_NAME', 'BARCODE', 'PLATE'] if k in cols_upper), None)
+                    lib_col = next((cols_upper[k] for k in ['LIBRARY NAME', 'LIBRARY_NAME', 'LIBRARY'] if k in cols_upper), None)
+                    conc_col = next((cols_upper[k] for k in ['CONCENTRATION (UM)', 'CONCENTRATION (ΜM)', 'CONC (UM)', 'CONCENTRATION_UM', 'CONCENTRATION'] if k in cols_upper), None)
+
+                    if id_col and well_col:
+                        file_had_linear = True
+                        detected_formats.add("CoMa Tools / Linearized Table")
+                        for _, row in df_hdr.iterrows():
+                            sid = row[id_col]
+                            w = row[well_col]
+                            if pd.isna(sid) or pd.isna(w):
+                                continue
+                            sid_str = str(sid).strip()
+                            if not sid_str or sid_str.lower() in ('nan', 'empty', 'blank', 'dmso'):
+                                continue
+                            plt_val = str(row[plate_col]).strip() if (plate_col and pd.notna(row[plate_col])) else str(sheet_name).strip()
+                            lib_val = str(row[lib_col]).strip() if (lib_col and pd.notna(row[lib_col])) else ""
+                            rec = {
+                                'NCGC_ID': sid_str,
+                                'Plate_Barcode': plt_val,
+                                'Library_Name': lib_val,
+                                'Plate_1536': plt_val,
+                                'Well_1536': normalize_well_1536(w),
+                            }
+                            if conc_col:
+                                rec['Concentration_uM'] = row[conc_col]
+                            all_records.append(rec)
+
+                # Fallback: 2D Visual Matrix Grid (A–AF rows)
+                if not file_had_linear and xls_obj is not None:
+                    detected_formats.add("2D Visual Grid Matrix (A–AF)")
+                    for sheet_name in xls_obj.sheet_names:
+                        df_map = pd.read_excel(xls_obj, sheet_name=sheet_name, header=None)
+                        for r_idx in range(df_map.shape[0]):
+                            row_label = str(df_map.iloc[r_idx, 0]).strip().upper()
+                            if row_label not in valid_1536_rows:
+                                continue
+                            for c_idx in range(1, df_map.shape[1]):
+                                val = df_map.iloc[r_idx, c_idx]
+                                if pd.notna(val):
+                                    val_str = str(val).strip()
+                                    if val_str and val_str.lower() not in ('nan', 'empty', 'blank', 'dmso'):
+                                        all_records.append({
+                                            'NCGC_ID': val_str,
+                                            'Plate_Barcode': str(sheet_name).strip(),
+                                            'Library_Name': '',
+                                            'Plate_1536': str(sheet_name).strip(),
+                                            'Well_1536': f"{row_label}{c_idx:02d}"
+                                        })
+
+            if not all_records:
+                st.warning("No valid compound wells were detected. Confirm the file is either a CoMa Tools export (with `Sample ID` & `Well`) or a 2D A–AF grid.")
+            else:
+                flat_df = pd.DataFrame(all_records)
+                st.info(f"**Auto-Detected Format:** {', '.join(sorted(detected_formats))}")
+
+                # Optional Plate Naming & Renaming Controls
+                unique_plates = flat_df[['Plate_Barcode', 'Library_Name']].drop_duplicates().reset_index(drop=True)
+                has_lib_names = unique_plates['Library_Name'].astype(str).str.strip().ne('').any()
+
+                name_preset = st.radio(
+                    "Plate_1536 Naming Format",
+                    options=(
+                        ["Plate Barcode Only", "Library Name + Plate Barcode"]
+                        if has_lib_names else ["Keep Original Plate / Sheet Names"]
+                    ),
+                    horizontal=True,
+                    key="tab2_plate_naming_preset"
+                )
+
+                if name_preset == "Library Name + Plate Barcode":
+                    unique_plates['Output_Plate_1536'] = unique_plates.apply(
+                        lambda r: f"{r['Library_Name']} {r['Plate_Barcode']}".strip() if r['Library_Name'] else r['Plate_Barcode'],
+                        axis=1
+                    )
+                else:
+                    unique_plates['Output_Plate_1536'] = unique_plates['Plate_Barcode']
+
+                with st.expander("Optional: Rename Plates Before Exporting (click to customize)"):
+                    st.caption("Edit the `Output_Plate_1536` column below if you want custom labels (e.g., `NPACT Set 1 Top L0005939`). Plate order is preserved for Tab 3 Echo Survey matching.")
+                    edited_plates = st.data_editor(
+                        unique_plates,
+                        disabled=['Plate_Barcode', 'Library_Name'],
+                        use_container_width=True,
+                        hide_index=True,
+                        key=f"tab2_plate_renamer_{name_preset}"
+                    )
+                plate_rename_map = dict(zip(edited_plates['Plate_Barcode'], edited_plates['Output_Plate_1536']))
+                flat_df['Plate_1536'] = flat_df['Plate_Barcode'].map(plate_rename_map)
+
+                # Stock Concentration QC Gate (triggers automatically when CoMa Tools Concentration column is present)
+                excluded_conc_df = pd.DataFrame()
+                target_stock_uM = float(lib_stock_conc * 1000.0)
+                has_conc_col = 'Concentration_uM' in flat_df.columns and flat_df['Concentration_uM'].notna().any()
+
+                if has_conc_col:
+                    flat_df['Concentration_uM_num'] = pd.to_numeric(flat_df['Concentration_uM'], errors='coerce')
+                    exact_match_mask = flat_df['Concentration_uM_num'].notna() & ((flat_df['Concentration_uM_num'] - target_stock_uM).abs() < 1e-3)
+                    n_total_pre = len(flat_df)
+                    n_match = int(exact_match_mask.sum())
+                    n_non_match = n_total_pre - n_match
+
+                    if n_non_match > 0:
+                        pct_non_match = (n_non_match / n_total_pre) * 100.0
+                        st.warning(
+                            f"**Mixed Stock Concentration Alert:** **{n_non_match:,}** of **{n_total_pre:,}** wells "
+                            f"(**{pct_non_match:.1f}%**) are **NOT** at your sidebar stock concentration of "
+                            f"**{target_stock_uM:,.0f} µM ({lib_stock_conc:g} mM)**. Pooling mixed stocks without filtering will skew final pool concentrations."
+                        )
+
+                        with st.expander("View Stock Concentration Breakdown by Concentration & Plate"):
+                            conc_summary = (
+                                flat_df['Concentration_uM_num']
+                                .value_counts(dropna=False)
+                                .rename_axis('Stock_Concentration_uM')
+                                .reset_index(name='Well_Count')
+                                .sort_values(by='Stock_Concentration_uM', ascending=False, na_position='last')
+                            )
+                            conc_summary['Pct_of_Library'] = (conc_summary['Well_Count'] / n_total_pre * 100.0).round(2)
+                            conc_summary['Status'] = conc_summary['Stock_Concentration_uM'].apply(
+                                lambda c: "Missing / Non-numeric" if pd.isna(c)
+                                else ("Matches Target Stock" if abs(c - target_stock_uM) < 1e-3
+                                      else ("Above Target (Over-Concentrated)" if c > target_stock_uM else "Below Target (Under-Concentrated)"))
+                            )
+                            st.dataframe(conc_summary, use_container_width=True, hide_index=True)
+
+                            plate_conc_ct = pd.crosstab(
+                                flat_df['Plate_1536'],
+                                exact_match_mask.map({True: f'Exact {target_stock_uM:,.0f} µM', False: f'Non-{target_stock_uM:,.0f} µM'})
+                            ).reset_index()
+                            st.dataframe(plate_conc_ct, use_container_width=True, hide_index=True)
+
+                        exclude_non_target = st.checkbox(
+                            f"Exclude compounds NOT at {target_stock_uM:,.0f} µM ({lib_stock_conc:g} mM) from the exported master map (keeps {n_match:,} uniform-stock wells)",
+                            value=False,
+                            key="tab2_exclude_non_target_conc"
+                        )
+
+                        if exclude_non_target:
+                            plates_before = flat_df['Plate_1536'].unique().tolist()
+                            excluded_conc_df = flat_df[~exact_match_mask][['NCGC_ID', 'Plate_1536', 'Well_1536', 'Concentration_uM']].copy()
+                            flat_df = flat_df[exact_match_mask].reset_index(drop=True)
+                            plates_after = flat_df['Plate_1536'].unique().tolist()
+                            dropped_plates = [p for p in plates_before if p not in plates_after]
+                            if dropped_plates:
+                                st.error(
+                                    f"**Plate Alignment Warning for Tab 3:** Filtering removed 100% of wells from plate(s): "
+                                    f"{', '.join(dropped_plates)}. Remove those plate(s) from your Echo Survey workbook before running Tab 3 so remaining plates stay aligned."
+                                )
+                    else:
+                        st.success(f"**Uniform Stock Concentration Verified:** All **{n_total_pre:,}** wells match your sidebar stock concentration of **{target_stock_uM:,.0f} µM ({lib_stock_conc:g} mM)**.")
+
+                # Build clean output columns
+                export_cols = ['NCGC_ID', 'Plate_1536', 'Well_1536']
+                if has_conc_col:
+                    keep_conc = st.checkbox("Include `Concentration_uM` column in exported CSV", value=False, key="tab2_keep_conc")
+                    if keep_conc:
+                        export_cols.append('Concentration_uM')
+
+                clean_out_df = flat_df[export_cols].copy()
+
+                if not excluded_conc_df.empty:
+                    c1, c2, c3 = st.columns(3)
+                    c1.metric("Wells Ready for Export", len(clean_out_df))
+                    c2.metric(f"Excluded (Non-{target_stock_uM:,.0f} µM)", len(excluded_conc_df))
+                    c3.metric("Unique 1536 Plates Retained", clean_out_df['Plate_1536'].nunique())
+                else:
+                    c1, c2 = st.columns(2)
+                    c1.metric("Total Linearized Wells Extracted", len(clean_out_df))
+                    c2.metric("Unique 1536 Plates Detected", clean_out_df['Plate_1536'].nunique())
+
+                st.dataframe(clean_out_df.head(20), use_container_width=True)
+
+                default_fname = (
+                    f"1536_master_map_flat_{int(target_stock_uM)}uM_only.csv"
+                    if not excluded_conc_df.empty else "1536_master_map_flat.csv"
+                )
+                out_filename = st.text_input(
+                    "Output CSV Filename",
+                    value=default_fname,
+                    key=f"tab2_out_filename_{not excluded_conc_df.empty}"
+                ).strip()
+                if not out_filename.lower().endswith('.csv'):
+                    out_filename += ".csv"
+
+                dl_col1, dl_col2 = st.columns(2)
+                buf = io.StringIO()
+                clean_out_df.to_csv(buf, index=False)
+                dl_col1.download_button(
+                    "Download Clean Linearized CSV Map",
+                    buf.getvalue(),
+                    out_filename,
+                    "text/csv",
+                    type="primary",
+                    use_container_width=True
+                )
+
+                if not excluded_conc_df.empty:
+                    buf_exc = io.StringIO()
+                    excluded_conc_df.to_csv(buf_exc, index=False)
+                    dl_col2.download_button(
+                        f"Download Excluded Non-{int(target_stock_uM)} µM Wells (.csv)",
+                        buf_exc.getvalue(),
+                        f"excluded_non_{int(target_stock_uM)}uM_wells.csv",
+                        "text/csv",
+                        use_container_width=True
+                    )
         except Exception as e:
             st.error(f"Error processing file: {e}")
 
